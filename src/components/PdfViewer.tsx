@@ -10,12 +10,17 @@ import type {
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { FileUp, ZoomIn, ZoomOut, RotateCcw, Loader2 } from 'lucide-react';
 
+export type PdfTextSelection = {
+  text: string;
+  pageNumber: number;
+};
+
 type PdfViewerProps = {
   pdfData: ArrayBuffer | null;
   pdfName: string;
   currentPage: number;
   onDocumentLoad: (totalPages: number) => void;
-  onSelectText?: (text: string) => void;
+  onSelectText?: (selection: PdfTextSelection) => void;
   onSelectFile?: (file: File) => void;
 };
 
@@ -195,22 +200,64 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     };
   }, [activePdfDoc, currentPage, containerWidth, zoom]);
 
-  const handleCaptureSelection = () => {
-    if (!onSelectText || !textLayerRef.current) return;
+  const onSelectTextRef = useRef(onSelectText);
+  useEffect(() => {
+    onSelectTextRef.current = onSelectText;
+  }, [onSelectText]);
+
+  const currentPageRef = useRef(currentPage);
+  useEffect(() => {
+    currentPageRef.current = currentPage;
+  }, [currentPage]);
+
+  const captureSelection = () => {
+    const callback = onSelectTextRef.current;
+    const layer = textLayerRef.current;
+    if (!callback || !layer) return;
+
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0) return;
-    const selected = selection.toString().trim();
+
+    const selected = selection.toString().replace(/\s+/g, ' ').trim();
     if (!selected) return;
 
     const anchorNode = selection.anchorNode;
-    if (anchorNode && textLayerRef.current.contains(anchorNode)) {
-      onSelectText(selected);
+    const focusNode = selection.focusNode;
+    const isInsideLayer =
+      (anchorNode && layer.contains(anchorNode)) ||
+      (focusNode && layer.contains(focusNode));
+
+    if (isInsideLayer) {
+      callback({ text: selected, pageNumber: currentPageRef.current });
     }
   };
 
+  // iPhone Safariの選択ハンドル調整やPCドラッグ選択を確実に拾う
+  useEffect(() => {
+    if (!pdfData) return;
+    let timerId: number | undefined;
+
+    const handleSelectionChange = () => {
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+      timerId = window.setTimeout(() => {
+        captureSelection();
+      }, 120);
+    };
+
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [pdfData]);
+
   if (!pdfData) {
     return (
-      <div className="flex min-h-[360px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center">
+      <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center">
         <FileUp className="h-8 w-8 text-slate-400" />
         <div className="space-y-1">
           <p className="text-sm font-semibold text-slate-700">
@@ -221,7 +268,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           </p>
         </div>
         {onSelectFile && (
-          <label className="cursor-pointer rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800">
+          <label className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 sm:min-h-0 sm:px-4 sm:py-2 sm:text-xs">
             PDFファイルを選ぶ
             <input
               type="file"
@@ -239,21 +286,21 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex w-full min-w-0 flex-col gap-2">
       {/* 拡大・縮小コントロール */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
-        <span className="truncate font-medium text-slate-700" title={pdfName}>
+        <span className="min-w-0 flex-1 truncate font-medium text-slate-700" title={pdfName}>
           {pdfName}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))}
-            className="rounded border border-slate-200 bg-white p-1 hover:bg-slate-100"
+            className="flex min-h-9 min-w-9 items-center justify-center rounded border border-slate-200 bg-white p-1.5 hover:bg-slate-100 sm:min-h-0 sm:min-w-0 sm:p-1"
             aria-label="縮小"
             title="縮小"
           >
-            <ZoomOut className="h-3.5 w-3.5" />
+            <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
           <span className="min-w-11 text-center font-medium">
             {Math.round(zoom * 100)}%
@@ -261,21 +308,21 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           <button
             type="button"
             onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
-            className="rounded border border-slate-200 bg-white p-1 hover:bg-slate-100"
+            className="flex min-h-9 min-w-9 items-center justify-center rounded border border-slate-200 bg-white p-1.5 hover:bg-slate-100 sm:min-h-0 sm:min-w-0 sm:p-1"
             aria-label="拡大"
             title="拡大"
           >
-            <ZoomIn className="h-3.5 w-3.5" />
+            <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
           {zoom !== 1 && (
             <button
               type="button"
               onClick={() => setZoom(1)}
-              className="rounded border border-slate-200 bg-white p-1 hover:bg-slate-100"
+              className="flex min-h-9 min-w-9 items-center justify-center rounded border border-slate-200 bg-white p-1.5 hover:bg-slate-100 sm:min-h-0 sm:min-w-0 sm:p-1"
               aria-label="幅に合わせる"
               title="幅に合わせる"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             </button>
           )}
         </div>
@@ -284,7 +331,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       {/* PDF描画エリア */}
       <div
         ref={containerRef}
-        className="relative min-h-[360px] w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-2"
+        className="relative min-h-[320px] w-full max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-2"
       >
         {(isLoadingDoc || isRenderingPage) && (
           <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">
@@ -301,13 +348,17 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           <div className="mx-auto flex justify-center">
             <div
               className="relative bg-white shadow-sm"
-              onMouseUp={handleCaptureSelection}
+              onMouseUp={captureSelection}
               onTouchEnd={() => {
-                window.setTimeout(handleCaptureSelection, 80);
+                window.setTimeout(captureSelection, 80);
               }}
             >
               <canvas ref={canvasRef} className="block" />
-              <div ref={textLayerRef} className="textLayer" />
+              <div
+                ref={textLayerRef}
+                className="textLayer select-text"
+                style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
+              />
             </div>
           </div>
         )}
