@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AiConfigError, generateAiText } from '@/lib/aiClient';
+import { AiBusyError, AiConfigError, generateAiText } from '@/lib/aiClient';
 
 type ExplainRequestBody = {
   term?: unknown;
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ explanation });
   } catch (err) {
-    if (err instanceof AiConfigError) {
+    if (err instanceof AiConfigError || err instanceof AiBusyError) {
       return NextResponse.json({ error: err.message }, { status: 503 });
     }
     const message =

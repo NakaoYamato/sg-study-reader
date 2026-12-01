@@ -5,6 +5,13 @@ export class AiConfigError extends Error {
   }
 }
 
+export class AiBusyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AiBusyError';
+  }
+}
+
 type AiRequestOptions = {
   systemPrompt: string;
   userPrompt: string;
@@ -17,7 +24,7 @@ type GeminiResponse = {
       parts?: Array<{ text?: string }>;
     };
   }>;
-  error?: { message?: string };
+  error?: { message?: string; status?: string };
 };
 
 type OpenAiResponse = {
@@ -29,8 +36,28 @@ type OpenAiResponse = {
   error?: { message?: string };
 };
 
-async function callGemini(options: AiRequestOptions, apiKey: string): Promise<string> {
-  const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+const TRANSIENT_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isHighDemandMessage(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('resource exhausted') ||
+    lower.includes('rate limit') ||
+    lower.includes('try again later')
+  );
+}
+
+async function requestGeminiModel(
+  model: string,
+  options: AiRequestOptions,
+  apiKey: string
+): Promise<{ ok: true; text: string } | { ok: false; status: number; message: string }> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetch(endpoint, {
@@ -55,14 +82,68 @@ async function callGemini(options: AiRequestOptions, apiKey: string): Promise<st
 
   const data = (await res.json()) as GeminiResponse;
   if (!res.ok) {
-    throw new Error(data.error?.message || `Gemini API error (${res.status})`);
+    return {
+      ok: false,
+      status: res.status,
+      message: data.error?.message || `Gemini API error (${res.status})`,
+    };
   }
 
   const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
   if (!text) {
-    throw new Error('Gemini APIから有効な応答を取得できませんでした。');
+    return {
+      ok: false,
+      status: 502,
+      message: 'Gemini APIから有効な応答を取得できませんでした。',
+    };
   }
-  return text;
+
+  return { ok: true, text };
+}
+
+async function callGemini(options: AiRequestOptions, apiKey: string): Promise<string> {
+  const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
+  const candidateModels = Array.from(
+    new Set([primaryModel, 'gemini-3.8-flash-lite'])
+  );
+
+  let lastStatus = 500;
+  let lastMessage = 'Gemini APIの呼び出しに失敗しました。';
+
+  for (const model of candidateModels) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await requestGeminiModel(model, options, apiKey);
+      if (result.ok) {
+        return result.text;
+      }
+
+      lastStatus = result.status;
+      lastMessage = result.message;
+
+      const isTransient =
+        TRANSIENT_STATUS_CODES.has(result.status) || isHighDemandMessage(result.message);
+
+      if (!isTransient) {
+        // 404等のモデル未対応エラーは次候補モデルへフォールバック
+        if (result.status === 404) {
+          break;
+        }
+        throw new Error(result.message);
+      }
+
+      if (attempt === 0) {
+        await sleep(700);
+      }
+    }
+  }
+
+  if (TRANSIENT_STATUS_CODES.has(lastStatus) || isHighDemandMessage(lastMessage)) {
+    throw new AiBusyError(
+      '現在AIサーバーへのアクセスが集中しています。数秒おいてもう一度お試しください。'
+    );
+  }
+
+  throw new Error(lastMessage);
 }
 
 async function callOpenAi(options: AiRequestOptions, apiKey: string): Promise<string> {
@@ -98,11 +179,19 @@ async function callOpenAi(options: AiRequestOptions, apiKey: string): Promise<st
 
 export async function generateAiText(options: AiRequestOptions): Promise<string> {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const openAiKey = process.env.OPENAI_API_KEY?.trim();
+
   if (geminiKey) {
-    return callGemini(options, geminiKey);
+    try {
+      return await callGemini(options, geminiKey);
+    } catch (err) {
+      if (openAiKey) {
+        return callOpenAi(options, openAiKey);
+      }
+      throw err;
+    }
   }
 
-  const openAiKey = process.env.OPENAI_API_KEY?.trim();
   if (openAiKey) {
     return callOpenAi(options, openAiKey);
   }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AiConfigError, generateAiJson } from '@/lib/aiClient';
+import { AiBusyError, AiConfigError, generateAiJson } from '@/lib/aiClient';
 import { QuizQuestion, StudyHighlight } from '@/types/study';
 
 type GenerateQuizRequestBody = {
@@ -139,7 +139,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ questions });
   } catch (err) {
-    if (err instanceof AiConfigError) {
+    if (err instanceof AiConfigError || err instanceof AiBusyError) {
       return NextResponse.json({ error: err.message }, { status: 503 });
     }
     const message =
