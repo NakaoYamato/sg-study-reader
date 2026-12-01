@@ -44,6 +44,7 @@ export default function HomePage() {
   const [selectedText, setSelectedText] = useState<string>('');
   const [selectionPage, setSelectionPage] = useState<number | null>(null);
   const [selectionRect, setSelectionRect] = useState<SelectionAnchorRect | null>(null);
+  const [isSelectingText, setIsSelectingText] = useState<boolean>(false);
   const [selectedColor, setSelectedColor] = useState<MarkerColor>('yellow');
   const [memoInput, setMemoInput] = useState<string>('');
   const [urlInput, setUrlInput] = useState<string>('');
@@ -336,57 +337,38 @@ export default function HomePage() {
         chapterSaveStatus={chapterSaveStatus}
       />
 
-      <main className="mx-auto grid max-w-6xl grid-cols-1 gap-4 px-3 py-4 lg:grid-cols-12">
+      <main className="mx-auto grid max-w-6xl grid-cols-1 gap-4 px-3 pb-4 pt-7 lg:grid-cols-12">
         {/* 左〜中央：PDFビューア＆モード切替エリア */}
         <section className="flex min-w-0 flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4 lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab('reader')}
-                className={`flex min-h-10 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium sm:min-h-0 sm:py-1.5 ${activeTab === 'reader'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-              >
-                <BookOpenCheck className="h-3.5 w-3.5" />
-                本文・マーカー
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('quiz')}
-                className={`flex min-h-10 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium sm:min-h-0 sm:py-1.5 ${activeTab === 'quiz'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-              >
-                <HelpCircle className="h-3.5 w-3.5" />
-                AI練習問題 ({quizList.length})
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-0 sm:py-1.5">
-                PDFを選ぶ
-                <input type="file" accept="application/pdf" onChange={handlePdfUpload} className="hidden" />
-              </label>
-              {pdfData && (
-                <button
-                  type="button"
-                  onClick={() => void handleClearPdf()}
-                  className="flex min-h-10 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700 sm:min-h-0 sm:py-1.5"
-                  title="保存済みPDFを削除"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  削除
-                </button>
-              )}
-            </div>
-          </div>
-
           {activeTab === 'reader' ? (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              <PdfViewer
+                pdfData={pdfData}
+                pdfName={pdfName}
+                currentPage={currentPage}
+                totalPages={totalPages}
+                highlights={highlights}
+                onDocumentLoad={handleDocumentLoad}
+                onPrevPage={() => handleGoToPage(currentPage - 1)}
+                onNextPage={() => handleGoToPage(currentPage + 1)}
+                onSelectionStateChange={(selecting) => setIsSelectingText(selecting)}
+                onSelectText={({ text, pageNumber, rect }) => {
+                  setSelectedText(text);
+                  setSelectionPage(pageNumber);
+                  setSelectionRect(rect);
+                  setDetailPopover(null);
+                  setAiExplanation('');
+                }}
+                onClickHighlight={(highlight, rect) => {
+                  setSelectionRect(null);
+                  setDetailPopover({ highlight, rect });
+                  setActiveHighlightId(highlight.id);
+                }}
+                onSelectFile={(file) => void handleSelectPdfFile(file)}
+              />
+
+              {/* PDF表示下部に移動したコントロール群 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs text-slate-500">
                 <span className="min-w-0 flex-1 truncate">
                   選択中PDF: {pdfName || '未選択'}
                 </span>
@@ -413,26 +395,44 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <PdfViewer
-                pdfData={pdfData}
-                pdfName={pdfName}
-                currentPage={currentPage}
-                highlights={highlights}
-                onDocumentLoad={handleDocumentLoad}
-                onSelectText={({ text, pageNumber, rect }) => {
-                  setSelectedText(text);
-                  setSelectionPage(pageNumber);
-                  setSelectionRect(rect);
-                  setDetailPopover(null);
-                  setAiExplanation('');
-                }}
-                onClickHighlight={(highlight, rect) => {
-                  setSelectionRect(null);
-                  setDetailPopover({ highlight, rect });
-                  setActiveHighlightId(highlight.id);
-                }}
-                onSelectFile={(file) => void handleSelectPdfFile(file)}
-              />
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('reader')}
+                    className="flex min-h-10 items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white sm:min-h-0 sm:py-1.5"
+                  >
+                    <BookOpenCheck className="h-3.5 w-3.5" />
+                    本文・マーカー
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('quiz')}
+                    className="flex min-h-10 items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 sm:min-h-0 sm:py-1.5"
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                    AI練習問題 ({quizList.length})
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-0 sm:py-1.5">
+                    PDFを選ぶ
+                    <input type="file" accept="application/pdf" onChange={handlePdfUpload} className="hidden" />
+                  </label>
+                  {pdfData && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearPdf()}
+                      className="flex min-h-10 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700 sm:min-h-0 sm:py-1.5"
+                      title="保存済みPDFを削除"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      削除
+                    </button>
+                  )}
+                </div>
+              </div>
 
               <div className="flex flex-wrap gap-2">
                 <button
@@ -447,36 +447,77 @@ export default function HomePage() {
               </div>
             </>
           ) : (
-            <div className="space-y-4">
-              {quizList.length === 0 ? (
-                <div className="rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-500">
-                  まだ練習問題がありません。「AI練習問題を生成」ボタンを押してください。
-                </div>
-              ) : (
-                quizList.map((q, idx) => (
-                  <div key={q.id} className="rounded-xl border border-slate-200 p-4">
-                    <p className="text-xs font-semibold text-indigo-600">
-                      第{idx + 1}問（{q.chapterLabel}）
-                    </p>
-                    <p className="mt-1 text-sm font-medium text-slate-900">{q.question}</p>
-                    <ul className="mt-3 space-y-1.5 text-xs">
-                      {q.choices.map((c, cIdx) => (
-                        <li
-                          key={cIdx}
-                          className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700"
-                        >
-                          {cIdx + 1}. {c}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="mt-3 rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-900">
-                      <strong>解説：</strong>
-                      {q.explanation}
-                    </p>
+            <>
+              <div className="space-y-4">
+                {quizList.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-500">
+                    まだ練習問題がありません。「AI練習問題を生成」ボタンを押してください。
                   </div>
-                ))
-              )}
-            </div>
+                ) : (
+                  quizList.map((q, idx) => (
+                    <div key={q.id} className="rounded-xl border border-slate-200 p-4">
+                      <p className="text-xs font-semibold text-indigo-600">
+                        第{idx + 1}問（{q.chapterLabel}）
+                      </p>
+                      <p className="mt-1 text-sm font-medium text-slate-900">{q.question}</p>
+                      <ul className="mt-3 space-y-1.5 text-xs">
+                        {q.choices.map((c, cIdx) => (
+                          <li
+                            key={cIdx}
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700"
+                          >
+                            {cIdx + 1}. {c}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="mt-3 rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-900">
+                        <strong>解説：</strong>
+                        {q.explanation}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('reader')}
+                    className="flex min-h-10 items-center gap-1.5 rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 sm:min-h-0 sm:py-1.5"
+                  >
+                    <BookOpenCheck className="h-3.5 w-3.5" />
+                    本文・マーカー
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('quiz')}
+                    className="flex min-h-10 items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white sm:min-h-0 sm:py-1.5"
+                  >
+                    <HelpCircle className="h-3.5 w-3.5" />
+                    AI練習問題 ({quizList.length})
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-0 sm:py-1.5">
+                    PDFを選ぶ
+                    <input type="file" accept="application/pdf" onChange={handlePdfUpload} className="hidden" />
+                  </label>
+                  {pdfData && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearPdf()}
+                      className="flex min-h-10 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700 sm:min-h-0 sm:py-1.5"
+                      title="保存済みPDFを削除"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      削除
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
           )}
         </section>
 
@@ -598,8 +639,8 @@ export default function HomePage() {
         </aside>
       </main>
 
-      {/* PDF上で語句を選択した位置に表示するポップアップ */}
-      {selectionRect && (
+      {/* PDF上で語句を選択した位置に表示するポップアップ（選択中は非表示） */}
+      {selectionRect && !isSelectingText && (
         <HighlightPopup
           anchorRect={selectionRect}
           pageNumber={selectionPage ?? currentPage}

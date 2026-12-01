@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MarkerColor, StudyHighlight } from '@/types/study';
 import { SelectionAnchorRect } from './PdfViewer';
-import { Sparkles, StickyNote, Trash2, X } from 'lucide-react';
+import { GripHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 
 type HighlightPopupProps = {
   anchorRect: SelectionAnchorRect;
@@ -23,7 +23,7 @@ type HighlightPopupProps = {
   onClose: () => void;
 };
 
-function computePopupPosition(anchorRect: SelectionAnchorRect, popupWidth: number) {
+function computeBasePosition(anchorRect: SelectionAnchorRect, popupWidth: number) {
   if (typeof window === 'undefined') {
     return { left: 12, top: 80 };
   }
@@ -36,15 +36,30 @@ function computePopupPosition(anchorRect: SelectionAnchorRect, popupWidth: numbe
     Math.min(vw - popupWidth - margin, anchorRect.left)
   );
 
-  // 下側に十分なスペースがあれば選択箇所のすぐ下、なければ上側または画面内に収める
-  const estimatedHeight = 360;
+  const estimatedHeight = 290;
   const spaceBelow = vh - anchorRect.bottom - margin;
   const top =
-    spaceBelow >= 220
+    spaceBelow >= 200
       ? anchorRect.bottom + 8
       : Math.max(margin, Math.min(vh - estimatedHeight - margin, anchorRect.top - estimatedHeight - 8));
 
   return { left: clampedLeft, top };
+}
+
+function isPointInsideSelection(clientX: number, clientY: number): boolean {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    return false;
+  }
+  const rects = Array.from(selection.getRangeAt(0).getClientRects());
+  const pad = 8;
+  return rects.some(
+    (r) =>
+      clientX >= r.left - pad &&
+      clientX <= r.right + pad &&
+      clientY >= r.top - pad &&
+      clientY <= r.bottom + pad
+  );
 }
 
 export const HighlightPopup: React.FC<HighlightPopupProps> = ({
@@ -64,69 +79,140 @@ export const HighlightPopup: React.FC<HighlightPopupProps> = ({
   onSave,
   onClose,
 }) => {
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 375
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() =>
+    typeof window !== 'undefined'
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: 375, h: 667 }
   );
+  const [dragOffset, setDragOffset] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const dragStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originDx: number;
+    originDy: number;
+  } | null>(null);
+
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
-    const handleResize = () => setViewportWidth(window.innerWidth);
+    const handleResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const popupWidth = Math.min(360, Math.max(260, viewportWidth - 24));
-  const pos = computePopupPosition(anchorRect, popupWidth);
+  // ポップアップと選択中の文以外をクリック／タップしたら非表示にする
+  useEffect(() => {
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (popupRef.current && target && popupRef.current.contains(target)) {
+        return;
+      }
+      if (isPointInsideSelection(e.clientX, e.clientY)) {
+        return;
+      }
+      onCloseRef.current();
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, []);
+
+  const popupWidth = Math.min(340, Math.max(250, viewport.w - 24));
+  const basePos = computeBasePosition(anchorRect, popupWidth);
+  const left = Math.max(8, Math.min(viewport.w - popupWidth - 8, basePos.left + dragOffset.dx));
+  const top = Math.max(8, Math.min(viewport.h - 120, basePos.top + dragOffset.dy));
+
+  const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originDx: dragOffset.dx,
+      originDy: dragOffset.dy,
+    };
+  };
+
+  const handleDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragStateRef.current;
+    if (!state || state.pointerId !== e.pointerId) return;
+    setDragOffset({
+      dx: state.originDx + (e.clientX - state.startX),
+      dy: state.originDy + (e.clientY - state.startY),
+    });
+  };
+
+  const handleDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = dragStateRef.current;
+    if (!state || state.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStateRef.current = null;
+  };
 
   return (
     <div
+      ref={popupRef}
       style={{
-        left: `${pos.left}px`,
-        top: `${pos.top}px`,
+        left: `${left}px`,
+        top: `${top}px`,
         width: `${popupWidth}px`,
       }}
-      className="fixed z-40 max-h-[75vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl"
+      className="fixed z-40 max-h-[72vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xl"
       role="dialog"
-      aria-label="マーカー・メモ＆AI用語解説"
+      aria-label="マーカー・メモ作成"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-        <h2 className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-          <StickyNote className="h-4 w-4 text-amber-500" />
-          マーカー・メモ＆AI用語解説
-          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+      {/* タイトルを省いたコンパクトなドラッグハンドルバー */}
+      <div
+        onPointerDown={handleDragStart}
+        onPointerMove={handleDragMove}
+        onPointerUp={handleDragEnd}
+        onPointerCancel={handleDragEnd}
+        style={{ touchAction: 'none' }}
+        className="flex cursor-grab items-center justify-between gap-2 pb-1.5 active:cursor-grabbing"
+      >
+        <div className="flex items-center gap-1.5 text-slate-400">
+          <GripHorizontal className="h-4 w-4" />
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
             {pageNumber}p
           </span>
-        </h2>
+        </div>
         <button
           type="button"
           onClick={onClose}
-          className="flex min-h-8 min-w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+          className="flex min-h-7 min-w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
           aria-label="閉じる"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div className="mt-2.5 space-y-2.5">
-        <div>
-          <label className="block text-[11px] font-medium text-slate-600">
-            対象テキスト・用語
-          </label>
-          <input
-            type="text"
-            value={selectedText}
-            onChange={(e) => onChangeSelectedText(e.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-base sm:text-xs"
-          />
-        </div>
+      <div className="space-y-2">
+        <input
+          type="text"
+          value={selectedText}
+          onChange={(e) => onChangeSelectedText(e.target.value)}
+          placeholder="対象テキスト・用語"
+          className="w-full rounded-lg border border-slate-300 px-2.5 py-1 text-base sm:text-xs"
+        />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {(['yellow', 'green', 'pink'] as MarkerColor[]).map((color) => (
               <button
                 key={color}
                 type="button"
                 onClick={() => onChangeColor(color)}
-                className={`h-8 w-8 rounded-full border-2 transition sm:h-6 sm:w-6 ${
+                className={`h-7 w-7 rounded-full border-2 transition sm:h-6 sm:w-6 ${
                   color === 'yellow'
                     ? 'bg-amber-200'
                     : color === 'green'
@@ -142,48 +228,41 @@ export const HighlightPopup: React.FC<HighlightPopupProps> = ({
             type="button"
             onClick={onAskAiTerm}
             disabled={isAiLoading}
-            className="flex min-h-9 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 sm:min-h-0"
+            className="flex min-h-8 items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            {isAiLoading ? '解説取得中...' : 'AIに用語解説を聞く'}
+            <Sparkles className="h-3 w-3" />
+            {isAiLoading ? '解説中...' : 'AI用語解説'}
           </button>
         </div>
 
         {aiExplanation && (
-          <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-2.5 text-xs leading-relaxed text-slate-800">
-            <p className="mb-1 font-semibold text-blue-800">AI用語解説</p>
+          <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-2 text-xs leading-relaxed text-slate-800">
             {aiExplanation}
           </div>
         )}
 
-        <div>
-          <label className="block text-[11px] font-medium text-slate-600">メモ（意味・要点）</label>
-          <textarea
-            rows={2}
-            value={memoInput}
-            onChange={(e) => onChangeMemo(e.target.value)}
-            placeholder="自分の言葉でメモやポイントを記入..."
-            className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-base sm:text-xs"
-          />
-        </div>
+        <textarea
+          rows={2}
+          value={memoInput}
+          onChange={(e) => onChangeMemo(e.target.value)}
+          placeholder="メモ（意味・要点）..."
+          className="w-full rounded-lg border border-slate-300 px-2.5 py-1 text-base sm:text-xs"
+        />
 
-        <div>
-          <label className="block text-[11px] font-medium text-slate-600">解説・参考URL</label>
-          <input
-            type="url"
-            value={urlInput}
-            onChange={(e) => onChangeUrl(e.target.value)}
-            placeholder="https://..."
-            className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-base sm:text-xs"
-          />
-        </div>
+        <input
+          type="url"
+          value={urlInput}
+          onChange={(e) => onChangeUrl(e.target.value)}
+          placeholder="参考URL (https://...)"
+          className="w-full rounded-lg border border-slate-300 px-2.5 py-1 text-base sm:text-xs"
+        />
 
         <button
           type="button"
           onClick={onSave}
-          className="min-h-10 w-full rounded-xl bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+          className="min-h-9 w-full rounded-xl bg-slate-900 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
         >
-          マーカーとメモを保存
+          保存
         </button>
       </div>
     </div>
@@ -203,9 +282,27 @@ export const HighlightDetailPopover: React.FC<HighlightDetailPopoverProps> = ({
   onDelete,
   onClose,
 }) => {
+  const detailRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (detailRef.current && target && detailRef.current.contains(target)) {
+        return;
+      }
+      onCloseRef.current();
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, []);
+
   const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
   const popupWidth = Math.min(340, Math.max(240, vw - 24));
-  const pos = computePopupPosition(anchorRect, popupWidth);
+  const pos = computeBasePosition(anchorRect, popupWidth);
 
   const badgeStyle =
     highlight.color === 'yellow'
@@ -216,6 +313,7 @@ export const HighlightDetailPopover: React.FC<HighlightDetailPopoverProps> = ({
 
   return (
     <div
+      ref={detailRef}
       style={{
         left: `${pos.left}px`,
         top: `${pos.top}px`,

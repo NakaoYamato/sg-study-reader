@@ -8,7 +8,15 @@ import type {
   TextLayer,
 } from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import { FileUp, ZoomIn, ZoomOut, RotateCcw, Loader2 } from 'lucide-react';
+import {
+  FileUp,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import { MarkerColor, StudyHighlight } from '@/types/study';
 
 export type SelectionAnchorRect = {
@@ -43,9 +51,13 @@ type PdfViewerProps = {
   pdfData: ArrayBuffer | null;
   pdfName: string;
   currentPage: number;
+  totalPages: number;
   highlights: StudyHighlight[];
   onDocumentLoad: (totalPages: number) => void;
+  onPrevPage?: () => void;
+  onNextPage?: () => void;
   onSelectText?: (selection: PdfTextSelection) => void;
+  onSelectionStateChange?: (isSelecting: boolean) => void;
   onClickHighlight?: (highlight: StudyHighlight, rect: SelectionAnchorRect) => void;
   onSelectFile?: (file: File) => void;
 };
@@ -158,9 +170,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   pdfData,
   pdfName,
   currentPage,
+  totalPages,
   highlights,
   onDocumentLoad,
+  onPrevPage,
+  onNextPage,
   onSelectText,
+  onSelectionStateChange,
   onClickHighlight,
   onSelectFile,
 }) => {
@@ -186,6 +202,13 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   useEffect(() => {
     onSelectTextRef.current = onSelectText;
   }, [onSelectText]);
+
+  const onSelectionStateChangeRef = useRef(onSelectionStateChange);
+  useEffect(() => {
+    onSelectionStateChangeRef.current = onSelectionStateChange;
+  }, [onSelectionStateChange]);
+
+  const isSelectingRef = useRef<boolean>(false);
 
   const currentPageRef = useRef(currentPage);
   useEffect(() => {
@@ -393,18 +416,48 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     });
   };
 
-  // iPhone Safariの選択ハンドル調整やPCドラッグ選択を確実に拾う
+  const handleSelectionStart = () => {
+    isSelectingRef.current = true;
+    onSelectionStateChangeRef.current?.(true);
+  };
+
+  const handleSelectionEnd = (delayMs: number) => {
+    window.setTimeout(() => {
+      isSelectingRef.current = false;
+      onSelectionStateChangeRef.current?.(false);
+      captureSelection();
+    }, delayMs);
+  };
+
+  // iPhone Safariの選択ハンドル調整やPCドラッグ選択を確実に拾う（選択中は非表示、完了後に表示）
   useEffect(() => {
     if (!pdfData) return;
     let timerId: number | undefined;
 
     const handleSelectionChange = () => {
+      const layer = textLayerRef.current;
+      const selection = window.getSelection();
+      if (!layer || !selection || selection.rangeCount === 0) return;
+
+      const anchorNode = selection.anchorNode;
+      const focusNode = selection.focusNode;
+      const isInsideLayer =
+        (anchorNode && layer.contains(anchorNode)) ||
+        (focusNode && layer.contains(focusNode));
+      if (!isInsideLayer) return;
+
+      // 選択操作が変化している最中はポップアップを隠す
+      onSelectionStateChangeRef.current?.(true);
+
       if (timerId !== undefined) {
         window.clearTimeout(timerId);
       }
       timerId = window.setTimeout(() => {
-        captureSelection();
-      }, 150);
+        if (!isSelectingRef.current) {
+          onSelectionStateChangeRef.current?.(false);
+          captureSelection();
+        }
+      }, 240);
     };
 
     document.addEventListener('selectionchange', handleSelectionChange);
@@ -448,7 +501,108 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-2">
-      {/* 拡大・縮小コントロール */}
+      {/* PDF描画エリア＋左右の細長い「前へ」「次へ」ボタン */}
+      <div className="flex w-full min-w-0 items-stretch gap-1 sm:gap-1.5">
+        <button
+          type="button"
+          onClick={onPrevPage}
+          disabled={!onPrevPage || currentPage <= 1}
+          className="flex w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9"
+          aria-label="前のページへ"
+          title="前のページへ"
+        >
+          <ChevronLeft className="h-4 w-4" />
+          <span className="hidden sm:inline [writing-mode:vertical-rl]">前へ</span>
+        </button>
+
+        <div
+          ref={containerRef}
+          className="relative min-h-[320px] min-w-0 flex-1 overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-2"
+        >
+          {(isLoadingDoc || isRenderingPage) && (
+            <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              {isLoadingDoc ? 'PDF読込中...' : '描画中...'}
+            </div>
+          )}
+
+          {activeError ? (
+            <div className="flex min-h-[320px] items-center justify-center rounded-lg bg-rose-50 p-4 text-xs text-rose-700">
+              {activeError}
+            </div>
+          ) : (
+            <div className="mx-auto flex justify-center">
+              <div
+                ref={pageWrapperRef}
+                className="relative bg-white shadow-sm"
+                onMouseDown={handleSelectionStart}
+                onMouseUp={() => handleSelectionEnd(20)}
+                onTouchStart={handleSelectionStart}
+                onTouchEnd={() => handleSelectionEnd(100)}
+              >
+                <canvas ref={canvasRef} className="block" />
+                <div
+                  ref={textLayerRef}
+                  data-pdf-text-layer="true"
+                  className="textLayer select-text"
+                  style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
+                />
+
+                {/* 保存済みマーカーの下線と[...]バッジ */}
+                <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
+                  {highlightOverlays.map(({ highlight, rects, badgePos }) => (
+                    <React.Fragment key={highlight.id}>
+                      {rects.map((r, idx) => (
+                        <div
+                          key={`${highlight.id}-${idx}`}
+                          style={{
+                            left: `${r.left}px`,
+                            top: `${r.top}px`,
+                            width: `${r.width}px`,
+                            height: `${r.height}px`,
+                            borderBottom: `2.5px solid ${UNDERLINE_COLOR_MAP[highlight.color]}`,
+                          }}
+                          className="pointer-events-none absolute"
+                        />
+                      ))}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onClickHighlight?.(highlight, toAnchorRect(e.currentTarget.getBoundingClientRect()));
+                        }}
+                        style={{
+                          left: `${badgePos.left}px`,
+                          top: `${badgePos.top}px`,
+                        }}
+                        className={`pointer-events-auto absolute rounded border px-1 py-0 text-[10px] font-bold leading-tight shadow-sm transition ${BADGE_STYLE_MAP[highlight.color]}`}
+                        title="マーカー・メモを表示"
+                        aria-label={`マーカー「${highlight.selectedText}」の詳細を開く`}
+                      >
+                        [...]
+                      </button>
+                    </React.Fragment>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={onNextPage}
+          disabled={!onNextPage || currentPage >= totalPages}
+          className="flex w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9"
+          aria-label="次のページへ"
+          title="次のページへ"
+        >
+          <ChevronRight className="h-4 w-4" />
+          <span className="hidden sm:inline [writing-mode:vertical-rl]">次へ</span>
+        </button>
+      </div>
+
+      {/* PDF表示下部の拡大・縮小コントロール */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
         <span className="min-w-0 flex-1 truncate font-medium text-slate-700" title={pdfName}>
           {pdfName}
@@ -487,80 +641,6 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
             </button>
           )}
         </div>
-      </div>
-
-      {/* PDF描画エリア */}
-      <div
-        ref={containerRef}
-        className="relative min-h-[320px] w-full max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-2"
-      >
-        {(isLoadingDoc || isRenderingPage) && (
-          <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">
-            <Loader2 className="h-3 w-3 animate-spin" />
-            {isLoadingDoc ? 'PDF読込中...' : '描画中...'}
-          </div>
-        )}
-
-        {activeError ? (
-          <div className="flex min-h-[320px] items-center justify-center rounded-lg bg-rose-50 p-4 text-xs text-rose-700">
-            {activeError}
-          </div>
-        ) : (
-          <div className="mx-auto flex justify-center">
-            <div
-              ref={pageWrapperRef}
-              className="relative bg-white shadow-sm"
-              onMouseUp={captureSelection}
-              onTouchEnd={() => {
-                window.setTimeout(captureSelection, 80);
-              }}
-            >
-              <canvas ref={canvasRef} className="block" />
-              <div
-                ref={textLayerRef}
-                className="textLayer select-text"
-                style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
-              />
-
-              {/* 保存済みマーカーの下線と[...]バッジ */}
-              <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
-                {highlightOverlays.map(({ highlight, rects, badgePos }) => (
-                  <React.Fragment key={highlight.id}>
-                    {rects.map((r, idx) => (
-                      <div
-                        key={`${highlight.id}-${idx}`}
-                        style={{
-                          left: `${r.left}px`,
-                          top: `${r.top}px`,
-                          width: `${r.width}px`,
-                          height: `${r.height}px`,
-                          borderBottom: `2.5px solid ${UNDERLINE_COLOR_MAP[highlight.color]}`,
-                        }}
-                        className="pointer-events-none absolute"
-                      />
-                    ))}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onClickHighlight?.(highlight, toAnchorRect(e.currentTarget.getBoundingClientRect()));
-                      }}
-                      style={{
-                        left: `${badgePos.left}px`,
-                        top: `${badgePos.top}px`,
-                      }}
-                      className={`pointer-events-auto absolute rounded border px-1 py-0 text-[10px] font-bold leading-tight shadow-sm transition ${BADGE_STYLE_MAP[highlight.color]}`}
-                      title="マーカー・メモを表示"
-                      aria-label={`マーカー「${highlight.selectedText}」の詳細を開く`}
-                    >
-                      [...]
-                    </button>
-                  </React.Fragment>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

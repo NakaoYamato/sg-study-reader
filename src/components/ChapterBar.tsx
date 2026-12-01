@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
-import { Settings2, Check, X, RotateCcw } from 'lucide-react';
+import { Settings2, Check, X, RotateCcw, ChevronDown } from 'lucide-react';
 
 type Props = {
   currentPage: number;
@@ -26,10 +26,61 @@ export const ChapterBar: React.FC<Props> = ({
   chapterSaveStatus = '',
 }) => {
   const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [isVisible, setIsVisible] = useState<boolean>(false);
   const [draftChapters, setDraftChapters] = useState<ChapterItem[]>(chapters);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const lastScrollYRef = useRef<number>(0);
 
   const progressPercent =
     totalPages > 0 ? Math.min(100, Math.round((visitedPages.length / totalPages) * 100)) : 0;
+
+  // カーソル上部移動・上スクロール・外側タップでの表示/非表示制御
+  useEffect(() => {
+    lastScrollYRef.current = window.scrollY;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (e.clientY <= 36) {
+        setIsVisible(true);
+      } else if (
+        !isEditing &&
+        headerRef.current &&
+        !headerRef.current.contains(e.target as Node) &&
+        e.clientY > headerRef.current.getBoundingClientRect().bottom + 16
+      ) {
+        setIsVisible(false);
+      }
+    };
+
+    const handleScroll = () => {
+      const currentY = window.scrollY;
+      const delta = currentY - lastScrollYRef.current;
+      if (delta < -6) {
+        setIsVisible(true);
+      } else if (delta > 12 && !isEditing) {
+        setIsVisible(false);
+      }
+      lastScrollYRef.current = currentY;
+    };
+
+    const handlePointerDownOutside = (e: PointerEvent) => {
+      if (isEditing) return;
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setIsVisible(false);
+      }
+    };
+
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    document.addEventListener('pointerdown', handlePointerDownOutside);
+
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('scroll', handleScroll);
+      document.removeEventListener('pointerdown', handlePointerDownOutside);
+    };
+  }, [isEditing]);
+
+  const showBar = isVisible || isEditing;
 
   const handleOpenEdit = () => {
     setDraftChapters(chapters.map((ch) => ({ ...ch })));
@@ -54,7 +105,33 @@ export const ChapterBar: React.FC<Props> = ({
   };
 
   return (
-    <header className="sticky top-0 z-20 overflow-x-hidden border-b border-slate-200 bg-white/95 backdrop-blur">
+    <>
+      {/* 普段隠れているときの上部トリガー（ホバー＆スマホタップ用） */}
+      {!showBar && (
+        <div
+          onMouseEnter={() => setIsVisible(true)}
+          className="fixed inset-x-0 top-0 z-30 flex justify-center pt-1"
+        >
+          <button
+            type="button"
+            onClick={() => setIsVisible(true)}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/90 px-3 py-1 text-[11px] font-medium text-slate-600 shadow-sm backdrop-blur transition hover:bg-white"
+            aria-label="読了進捗と章ジャンプを表示"
+          >
+            <ChevronDown className="h-3 w-3 text-slate-400" />
+            <span>進捗 {progressPercent}%・章</span>
+          </button>
+        </div>
+      )}
+
+      <header
+        ref={headerRef}
+        className={`fixed inset-x-0 top-0 z-30 overflow-x-hidden border-b border-slate-200 bg-white/95 shadow-sm backdrop-blur transition-all duration-200 ${
+          showBar
+            ? 'translate-y-0 opacity-100'
+            : 'pointer-events-none -translate-y-full opacity-0'
+        }`}
+      >
       <div className="mx-auto flex max-w-6xl flex-col gap-2 px-3 py-2.5">
         {/* 上段：現在ページと全体の読了進捗 */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:gap-4 sm:text-sm">
@@ -180,5 +257,6 @@ export const ChapterBar: React.FC<Props> = ({
         )}
       </div>
     </header>
+    </>
   );
 };
