@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { MarkerColor, StudyHighlight } from '@/types/study';
 import { SelectionAnchorRect } from './PdfViewer';
-import { GripHorizontal, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, GripHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 
 type HighlightPopupProps = {
   anchorRect: SelectionAnchorRect;
@@ -236,8 +236,23 @@ export const HighlightPopup: React.FC<HighlightPopupProps> = ({
         </div>
 
         {aiExplanation && (
-          <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-2 text-xs leading-relaxed text-slate-800">
-            {aiExplanation}
+          <div className="space-y-1.5 rounded-xl border border-blue-100 bg-blue-50/70 p-2 text-xs leading-relaxed text-slate-800">
+            <p className="whitespace-pre-wrap">{aiExplanation}</p>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMemo = memoInput.trim()
+                    ? `${memoInput.trim()}\n\n${aiExplanation}`
+                    : aiExplanation;
+                  onChangeMemo(nextMemo);
+                }}
+                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-blue-200 bg-white px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50"
+              >
+                <ArrowDownToLine className="h-3 w-3" />
+                メモ欄に反映
+              </button>
+            </div>
           </div>
         )}
 

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ChapterBar } from '@/components/ChapterBar';
 import { HighlightDetailPopover, HighlightPopup } from '@/components/HighlightPopup';
 import { PdfViewer, SelectionAnchorRect } from '@/components/PdfViewer';
+import { QuizPanel } from '@/components/QuizPanel';
 import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
 import {
   loadChaptersFromFirestore,
@@ -55,10 +56,11 @@ export default function HomePage() {
     rect: SelectionAnchorRect;
   } | null>(null);
 
-  // AI用語解説・練習問題（まずはAntigravity IDEでAPI接続する枠を用意）
+  // AI用語解説・練習問題
   const [aiExplanation, setAiExplanation] = useState<string>('');
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
   const [quizList, setQuizList] = useState<QuizQuestion[]>([]);
+  const [quizNotice, setQuizNotice] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'reader' | 'quiz'>('reader');
 
   // 起動時にローカル保存データ（進捗・マーカー＆IndexedDBのPDF）を復元
@@ -254,65 +256,84 @@ export default function HomePage() {
     handleGoToPage(pageNumber);
   };
 
+  const getChapterForPage = useCallback(
+    (pageNumber: number): ChapterItem | undefined => {
+      return [...chapters]
+        .sort((a, b) => a.startPage - b.startPage)
+        .reverse()
+        .find((ch) => pageNumber >= ch.startPage);
+    },
+    [chapters]
+  );
+
   const handleAskAiTerm = async () => {
     const term = selectedText.trim() || memoInput.trim();
     if (!term) {
       setAiExplanation('解説したい用語を選択するか、メモ欄に入力してください。');
       return;
     }
+    const targetPage = selectionPage ?? currentPage;
+    const chapter = getChapterForPage(targetPage);
+
     setIsAiLoading(true);
     try {
       const res = await fetch('/api/explain', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ term, pageNumber: currentPage }),
+        body: JSON.stringify({
+          term,
+          pageNumber: targetPage,
+          chapterLabel: chapter?.label,
+          chapterTitle: chapter?.title,
+        }),
       });
+      const data = (await res.json()) as { explanation?: string; error?: string };
       if (!res.ok) {
-        setAiExplanation(
-          `「${term}」のAI解説API（/api/explain）はまだ未接続です。Antigravity IDEでRoute Handlerを実装するとここに解説が表示されます。`
-        );
+        setAiExplanation(data.error ?? 'AI解説の取得に失敗しました。');
         return;
       }
-      const data = await res.json();
       setAiExplanation(data.explanation ?? '解説を取得できませんでした。');
     } catch {
-      setAiExplanation(
-        `「${term}」のAI解説API（/api/explain）はまだ未接続です。Antigravity IDEで実装後に自動で繋がります。`
-      );
+      setAiExplanation('通信エラーが発生しました。時間をおいて再度お試しください。');
     } finally {
       setIsAiLoading(false);
     }
   };
 
   const handleGenerateSampleQuiz = async () => {
+    const chapter = getChapterForPage(currentPage);
     setIsAiLoading(true);
+    setQuizNotice('');
     try {
       const res = await fetch('/api/generate-quiz', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           pageNumber: currentPage,
-          highlights: highlights.slice(0, 5),
+          chapterLabel: chapter?.label,
+          chapterTitle: chapter?.title,
+          highlights: highlights.slice(0, 8),
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.questions)) {
-          setQuizList(data.questions);
-          setActiveTab('quiz');
-          return;
-        }
+      const data = (await res.json()) as { questions?: QuizQuestion[]; error?: string };
+      if (res.ok && Array.isArray(data.questions) && data.questions.length > 0) {
+        setQuizList(data.questions);
+        setActiveTab('quiz');
+        return;
+      }
+      if (data.error) {
+        setQuizNotice(`${data.error}（サンプル問題を表示しています）`);
       }
     } catch {
-      // フォールバック用のサンプル問題を表示
+      setQuizNotice('AI問題生成の通信に失敗したため、サンプル問題を表示しています。');
     } finally {
       setIsAiLoading(false);
     }
 
     setQuizList([
       {
-        id: 'sample-1',
-        chapterLabel: `${currentPage}ページ周辺`,
+        id: `sample-${Date.now()}`,
+        chapterLabel: chapter ? `${chapter.label} ${chapter.title}` : `${currentPage}ページ周辺`,
         question: 'データベース障害発生時、コミット済みのトランザクションを更新後ログを使って復元する処理はどれか。',
         choices: ['ロールバック', 'ロールフォワード', 'チェックポイント', 'デッドロック解除'],
         answerIndex: 1,
@@ -448,36 +469,12 @@ export default function HomePage() {
             </>
           ) : (
             <>
-              <div className="space-y-4">
-                {quizList.length === 0 ? (
-                  <div className="rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-500">
-                    まだ練習問題がありません。「AI練習問題を生成」ボタンを押してください。
-                  </div>
-                ) : (
-                  quizList.map((q, idx) => (
-                    <div key={q.id} className="rounded-xl border border-slate-200 p-4">
-                      <p className="text-xs font-semibold text-indigo-600">
-                        第{idx + 1}問（{q.chapterLabel}）
-                      </p>
-                      <p className="mt-1 text-sm font-medium text-slate-900">{q.question}</p>
-                      <ul className="mt-3 space-y-1.5 text-xs">
-                        {q.choices.map((c, cIdx) => (
-                          <li
-                            key={cIdx}
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700"
-                          >
-                            {cIdx + 1}. {c}
-                          </li>
-                        ))}
-                      </ul>
-                      <p className="mt-3 rounded-lg bg-emerald-50 p-2.5 text-xs text-emerald-900">
-                        <strong>解説：</strong>
-                        {q.explanation}
-                      </p>
-                    </div>
-                  ))
-                )}
-              </div>
+              <QuizPanel
+                quizList={quizList}
+                isLoading={isAiLoading}
+                noticeMessage={quizNotice}
+                onGenerateQuiz={() => void handleGenerateSampleQuiz()}
+              />
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
                 <div className="flex flex-wrap items-center gap-2">
