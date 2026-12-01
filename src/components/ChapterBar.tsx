@@ -1,67 +1,184 @@
 'use client';
 
-import React from 'react';
-import { SG_CHAPTERS } from '@/data/sgChapters';
+import React, { useState } from 'react';
+import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
+import { Settings2, Check, X, RotateCcw } from 'lucide-react';
 
 type Props = {
-    currentPage: number;
-    totalPages: number;
-    visitedPages: number[];
-    onJumpPage: (page: number) => void;
+  currentPage: number;
+  totalPages: number;
+  visitedPages: number[];
+  chapters: ChapterItem[];
+  onJumpPage: (page: number) => void;
+  onSaveChapters: (chapters: ChapterItem[]) => Promise<void>;
+  isSavingChapters?: boolean;
+  chapterSaveStatus?: string;
 };
 
 export const ChapterBar: React.FC<Props> = ({
-    currentPage,
-    totalPages,
-    visitedPages,
-    onJumpPage,
+  currentPage,
+  totalPages,
+  visitedPages,
+  chapters,
+  onJumpPage,
+  onSaveChapters,
+  isSavingChapters = false,
+  chapterSaveStatus = '',
 }) => {
-    const progressPercent =
-        totalPages > 0 ? Math.min(100, Math.round((visitedPages.length / totalPages) * 100)) : 0;
+  const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [draftChapters, setDraftChapters] = useState<ChapterItem[]>(chapters);
 
-    return (
-        <header className="sticky top-0 z-20 overflow-x-hidden border-b border-slate-200 bg-white/95 backdrop-blur">
-            <div className="mx-auto flex max-w-6xl flex-col gap-2 px-3 py-2.5">
-                {/* 上段：現在ページと全体の読了進捗 */}
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:gap-4 sm:text-sm">
-                    <div className="font-semibold text-slate-800">
-                        SG Study Reader
-                        <span className="ml-2 font-normal text-slate-500">
-                            {totalPages > 0 ? `${currentPage} / ${totalPages} ページ` : 'PDF未選択'}
-                        </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <span className="text-slate-600">読了進捗: {progressPercent}%</span>
-                        <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-200 sm:w-36">
-                            <div
-                                className="h-full bg-emerald-500 transition-all duration-300"
-                                style={{ width: `${progressPercent}%` }}
-                            />
-                        </div>
-                    </div>
-                </div>
+  const progressPercent =
+    totalPages > 0 ? Math.min(100, Math.round((visitedPages.length / totalPages) * 100)) : 0;
 
-                {/* 下段：各章へワンタップで飛べるボタン群（iPhoneでも横スクロールしやすい） */}
-                <nav className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                    {SG_CHAPTERS.map((ch) => {
-                        const isActive = currentPage >= ch.startPage;
-                        return (
-                            <button
-                                key={ch.id}
-                                type="button"
-                                onClick={() => onJumpPage(ch.startPage)}
-                                title={`${ch.label}: ${ch.title}（${ch.startPage}p〜）`}
-                                className={`min-h-9 shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition sm:min-h-0 sm:px-2.5 sm:py-1 ${isActive
-                                        ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                                    }`}
-                            >
-                                {ch.label}
-                            </button>
-                        );
-                    })}
-                </nav>
-            </div>
-        </header>
+  const handleOpenEdit = () => {
+    setDraftChapters(chapters.map((ch) => ({ ...ch })));
+    setIsEditing(true);
+  };
+
+  const handleStartPageChange = (id: string, rawValue: string) => {
+    const parsed = Number.parseInt(rawValue, 10);
+    const nextPage = Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(Math.max(1, totalPages), parsed));
+    setDraftChapters((prev) =>
+      prev.map((ch) => (ch.id === id ? { ...ch, startPage: nextPage } : ch))
     );
+  };
+
+  const handleSave = async () => {
+    await onSaveChapters(draftChapters);
+    setIsEditing(false);
+  };
+
+  const handleResetDefaults = () => {
+    setDraftChapters(SG_CHAPTERS.map((ch) => ({ ...ch })));
+  };
+
+  return (
+    <header className="sticky top-0 z-20 overflow-x-hidden border-b border-slate-200 bg-white/95 backdrop-blur">
+      <div className="mx-auto flex max-w-6xl flex-col gap-2 px-3 py-2.5">
+        {/* 上段：現在ページと全体の読了進捗 */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:gap-4 sm:text-sm">
+          <div className="font-semibold text-slate-800">
+            SG Study Reader
+            <span className="ml-2 font-normal text-slate-500">
+              {totalPages > 0 ? `${currentPage} / ${totalPages} ページ` : 'PDF未選択'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-slate-600">読了進捗: {progressPercent}%</span>
+            <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-200 sm:w-36">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-300"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => (isEditing ? setIsEditing(false) : handleOpenEdit())}
+              className={`inline-flex min-h-9 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition sm:min-h-0 ${
+                isEditing
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title="各章の先頭ページを編集"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              章ページ編集
+            </button>
+          </div>
+        </div>
+
+        {chapterSaveStatus && !isEditing && (
+          <p className="text-[11px] font-medium text-emerald-700">{chapterSaveStatus}</p>
+        )}
+
+        {/* 下段：各章へワンタップで飛べるボタン群（iPhoneでも横スクロールしやすい） */}
+        <nav className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {chapters.map((ch) => {
+            const isActive = currentPage >= ch.startPage;
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => onJumpPage(ch.startPage)}
+                title={`${ch.label}: ${ch.title}（${ch.startPage}p〜）`}
+                className={`min-h-9 shrink-0 rounded-lg border px-3 py-1.5 text-xs font-medium transition sm:min-h-0 sm:px-2.5 sm:py-1 ${
+                  isActive
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {ch.label}
+                <span className="ml-1 text-[10px] opacity-70">({ch.startPage}p)</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* 章の先頭ページ編集パネル */}
+        {isEditing && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 shadow-inner">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-800">
+                各章の先頭ページを編集（Firebaseに保存）
+              </p>
+              <button
+                type="button"
+                onClick={handleResetDefaults}
+                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 sm:min-h-0"
+              >
+                <RotateCcw className="h-3 w-3" />
+                初期値に戻す
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {draftChapters.map((ch) => (
+                <label
+                  key={ch.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <span className="min-w-0 truncate font-medium text-slate-700" title={ch.title}>
+                    {ch.label} {ch.title}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, totalPages)}
+                      value={ch.startPage}
+                      onChange={(e) => handleStartPageChange(ch.id, e.target.value)}
+                      className="w-16 rounded border border-slate-300 px-2 py-1 text-right text-base font-medium text-slate-900 sm:text-xs"
+                      aria-label={`${ch.label}の先頭ページ`}
+                    />
+                    <span className="text-[11px] text-slate-500">p</span>
+                  </div>
+                </label>
+              ))}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsEditing(false)}
+                className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 sm:min-h-0"
+              >
+                <X className="h-3.5 w-3.5" />
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSave()}
+                disabled={isSavingChapters}
+                className="inline-flex min-h-10 items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 sm:min-h-0"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {isSavingChapters ? '保存中...' : '保存する'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </header>
+  );
 };

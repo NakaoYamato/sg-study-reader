@@ -1,4 +1,5 @@
 import { StudyHighlight } from '@/types/study';
+import { ChapterItem } from '@/data/sgChapters';
 
 export type StudyStateSnapshot = {
   pdfName: string;
@@ -169,3 +170,26 @@ export const localStudyStorage: StudyStorageAdapter = {
   loadPdf: loadPdfFile,
   clearPdf: clearPdfFile,
 };
+
+const CHAPTERS_STORAGE_PREFIX = 'sg_study_chapters_v1_';
+
+export function saveLocalChapters(bookId: string, chapters: ChapterItem[]): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.setItem(`${CHAPTERS_STORAGE_PREFIX}${bookId}`, JSON.stringify(chapters));
+  } catch {
+    // 容量超過時などは無視
+  }
+}
+
+export function loadLocalChapters(bookId: string): ChapterItem[] | null {
+  if (!isBrowser()) return null;
+  try {
+    const raw = window.localStorage.getItem(`${CHAPTERS_STORAGE_PREFIX}${bookId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as ChapterItem[]) : null;
+  } catch {
+    return null;
+  }
+}

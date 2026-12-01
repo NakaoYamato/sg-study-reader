@@ -2,16 +2,30 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { ChapterBar } from '@/components/ChapterBar';
-import { PdfViewer } from '@/components/PdfViewer';
+import { HighlightDetailPopover, HighlightPopup } from '@/components/HighlightPopup';
+import { PdfViewer, SelectionAnchorRect } from '@/components/PdfViewer';
+import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
+import {
+  loadChaptersFromFirestore,
+  saveChaptersToFirestore,
+} from '@/lib/firebaseStudyRepo';
 import {
   clearPdfFile,
+  loadLocalChapters,
   loadPdfFile,
   loadStudyState,
+  saveLocalChapters,
   savePdfFile,
   saveStudyState,
 } from '@/lib/storage';
 import { MarkerColor, QuizQuestion, StudyHighlight } from '@/types/study';
-import { Sparkles, BookOpenCheck, StickyNote, HelpCircle, Trash2, ArrowUpRight } from 'lucide-react';
+import { Sparkles, BookOpenCheck, HelpCircle, Trash2, ArrowUpRight } from 'lucide-react';
+
+const FIREBASE_USER_ID = 'default-user';
+
+function getBookId(pdfName: string): string {
+  return (pdfName || 'sg-default').replace(/[/\\]/g, '_');
+}
 
 export default function HomePage() {
   const [pdfName, setPdfName] = useState<string>('');
@@ -21,14 +35,24 @@ export default function HomePage() {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [visitedPages, setVisitedPages] = useState<number[]>([1]);
 
-  // テキスト選択・マーカー・メモ状態
+  // 章マスタ（Firebase / ローカル保存）
+  const [chapters, setChapters] = useState<ChapterItem[]>(SG_CHAPTERS);
+  const [isSavingChapters, setIsSavingChapters] = useState<boolean>(false);
+  const [chapterSaveStatus, setChapterSaveStatus] = useState<string>('');
+
+  // テキスト選択ポップアップ・マーカー・メモ状態
   const [selectedText, setSelectedText] = useState<string>('');
   const [selectionPage, setSelectionPage] = useState<number | null>(null);
+  const [selectionRect, setSelectionRect] = useState<SelectionAnchorRect | null>(null);
   const [selectedColor, setSelectedColor] = useState<MarkerColor>('yellow');
   const [memoInput, setMemoInput] = useState<string>('');
   const [urlInput, setUrlInput] = useState<string>('');
   const [highlights, setHighlights] = useState<StudyHighlight[]>([]);
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
+  const [detailPopover, setDetailPopover] = useState<{
+    highlight: StudyHighlight;
+    rect: SelectionAnchorRect;
+  } | null>(null);
 
   // AI用語解説・練習問題（まずはAntigravity IDEでAPI接続する枠を用意）
   const [aiExplanation, setAiExplanation] = useState<string>('');
@@ -80,6 +104,62 @@ export default function HomePage() {
       highlights,
     });
   }, [isHydrated, pdfName, totalPages, currentPage, visitedPages, highlights]);
+
+  // 各章の先頭ページ設定をFirebase（未設定・オフライン時はローカル）から復元
+  useEffect(() => {
+    if (!isHydrated) return;
+    let active = true;
+    const bookId = getBookId(pdfName);
+
+    const loadChapters = async () => {
+      const localCached = loadLocalChapters(bookId);
+      if (localCached && active) {
+        setChapters(localCached);
+      } else if (active) {
+        setChapters(SG_CHAPTERS);
+      }
+
+      try {
+        const remoteChapters = await loadChaptersFromFirestore(FIREBASE_USER_ID, bookId);
+        if (active && remoteChapters) {
+          setChapters(remoteChapters);
+          saveLocalChapters(bookId, remoteChapters);
+        }
+      } catch {
+        // Firestore接続不可時はローカルキャッシュまたは初期値を使用
+      }
+    };
+
+    void loadChapters();
+    return () => {
+      active = false;
+    };
+  }, [isHydrated, pdfName]);
+
+  const handleSaveChapters = async (nextChapters: ChapterItem[]) => {
+    const bookId = getBookId(pdfName);
+    setIsSavingChapters(true);
+    setChapterSaveStatus('');
+    setChapters(nextChapters);
+    saveLocalChapters(bookId, nextChapters);
+
+    try {
+      const savedToFirebase = await saveChaptersToFirestore(
+        FIREBASE_USER_ID,
+        bookId,
+        nextChapters
+      );
+      setChapterSaveStatus(
+        savedToFirebase
+          ? '各章の先頭ページをFirebaseに保存しました。'
+          : 'ローカルに保存しました（Firebase未設定）。'
+      );
+    } catch {
+      setChapterSaveStatus('ローカルに保存しました（Firebaseへの保存に失敗しました）。');
+    } finally {
+      setIsSavingChapters(false);
+    }
+  };
 
   const handleGoToPage = useCallback(
     (targetPage: number) => {
@@ -151,8 +231,15 @@ export default function HomePage() {
     setActiveHighlightId(newItem.id);
     setSelectedText('');
     setSelectionPage(null);
+    setSelectionRect(null);
     setMemoInput('');
     setUrlInput('');
+    setAiExplanation('');
+    window.getSelection()?.removeAllRanges();
+  };
+
+  const handleCloseSelectionPopup = () => {
+    setSelectionRect(null);
     setAiExplanation('');
   };
 
@@ -242,7 +329,11 @@ export default function HomePage() {
         currentPage={currentPage}
         totalPages={totalPages}
         visitedPages={visitedPages}
+        chapters={chapters}
         onJumpPage={handleGoToPage}
+        onSaveChapters={handleSaveChapters}
+        isSavingChapters={isSavingChapters}
+        chapterSaveStatus={chapterSaveStatus}
       />
 
       <main className="mx-auto grid max-w-6xl grid-cols-1 gap-4 px-3 py-4 lg:grid-cols-12">
@@ -326,10 +417,19 @@ export default function HomePage() {
                 pdfData={pdfData}
                 pdfName={pdfName}
                 currentPage={currentPage}
+                highlights={highlights}
                 onDocumentLoad={handleDocumentLoad}
-                onSelectText={({ text, pageNumber }) => {
+                onSelectText={({ text, pageNumber, rect }) => {
                   setSelectedText(text);
                   setSelectionPage(pageNumber);
+                  setSelectionRect(rect);
+                  setDetailPopover(null);
+                  setAiExplanation('');
+                }}
+                onClickHighlight={(highlight, rect) => {
+                  setSelectionRect(null);
+                  setDetailPopover({ highlight, rect });
+                  setActiveHighlightId(highlight.id);
                 }}
                 onSelectFile={(file) => void handleSelectPdfFile(file)}
               />
@@ -380,112 +480,17 @@ export default function HomePage() {
           )}
         </section>
 
-        {/* 右：マーカー作成・AI用語解説・保存済みメモ一覧 */}
+        {/* 右：保存済みマーカー・メモ一覧 */}
         <aside className="flex min-w-0 flex-col gap-4 lg:col-span-5">
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-            <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-800">
-              <StickyNote className="h-4 w-4 text-amber-500" />
-              マーカー・メモ＆AI用語解説
-            </h2>
-
-            <div className="mt-3 space-y-3">
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-medium text-slate-600">
-                    対象テキスト・用語
-                  </label>
-                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                    対象ページ: {selectionPage ?? currentPage}p
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  value={selectedText}
-                  onChange={(e) => {
-                    setSelectedText(e.target.value);
-                    if (selectionPage === null) {
-                      setSelectionPage(currentPage);
-                    }
-                  }}
-                  placeholder="PDFで文字を選択するか直接入力..."
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-base sm:py-1.5 sm:text-xs"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {(['yellow', 'green', 'pink'] as MarkerColor[]).map((color) => (
-                    <button
-                      key={color}
-                      type="button"
-                      onClick={() => setSelectedColor(color)}
-                      className={`h-9 w-9 rounded-full border-2 transition sm:h-7 sm:w-7 ${color === 'yellow'
-                        ? 'bg-amber-200'
-                        : color === 'green'
-                          ? 'bg-emerald-200'
-                          : 'bg-rose-200'
-                        } ${selectedColor === color ? 'scale-110 border-slate-900' : 'border-transparent'}`}
-                      aria-label={`${color}マーカー`}
-                    />
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleAskAiTerm}
-                  disabled={isAiLoading}
-                  className="flex min-h-10 items-center gap-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 sm:min-h-0 sm:py-1.5"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  AIに用語解説を聞く
-                </button>
-              </div>
-
-              {aiExplanation && (
-                <div className="rounded-xl border border-blue-100 bg-blue-50/70 p-3 text-xs leading-relaxed text-slate-800">
-                  <p className="mb-1 font-semibold text-blue-800">AI用語解説</p>
-                  {aiExplanation}
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600">メモ（意味・要点）</label>
-                <textarea
-                  rows={2}
-                  value={memoInput}
-                  onChange={(e) => setMemoInput(e.target.value)}
-                  placeholder="自分の言葉でメモやポイントを記入..."
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-base sm:py-1.5 sm:text-xs"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-600">解説・参考URL</label>
-                <input
-                  type="url"
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                  placeholder="https://..."
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-base sm:py-1.5 sm:text-xs"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={handleSaveHighlight}
-                className="min-h-11 w-full rounded-xl bg-slate-900 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 sm:min-h-0 sm:py-2 sm:text-xs"
-              >
-                マーカーとメモを保存
-              </button>
-            </div>
-          </div>
-
           {/* 保存済みマーカー一覧（クリック/タップで詳細/メモ確認） */}
           <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
             <h3 className="text-xs font-bold text-slate-700">
               保存済みマーカー・メモ（{highlights.length}件）
             </h3>
-            <div className="mt-2.5 max-h-96 space-y-2 overflow-y-auto">
+            <p className="mt-1 text-[11px] text-slate-500">
+              PDF上の文字を選択すると、その場でマーカー・メモ＆AI用語解説ポップアップが開きます。
+            </p>
+            <div className="mt-2.5 max-h-[32rem] space-y-2 overflow-y-auto">
               {highlights.length === 0 ? (
                 <p className="text-xs text-slate-400">まだマーカーはありません。</p>
               ) : (
@@ -592,6 +597,37 @@ export default function HomePage() {
           </div>
         </aside>
       </main>
+
+      {/* PDF上で語句を選択した位置に表示するポップアップ */}
+      {selectionRect && (
+        <HighlightPopup
+          anchorRect={selectionRect}
+          pageNumber={selectionPage ?? currentPage}
+          selectedText={selectedText}
+          selectedColor={selectedColor}
+          memoInput={memoInput}
+          urlInput={urlInput}
+          aiExplanation={aiExplanation}
+          isAiLoading={isAiLoading}
+          onChangeSelectedText={setSelectedText}
+          onChangeColor={setSelectedColor}
+          onChangeMemo={setMemoInput}
+          onChangeUrl={setUrlInput}
+          onAskAiTerm={() => void handleAskAiTerm()}
+          onSave={handleSaveHighlight}
+          onClose={handleCloseSelectionPopup}
+        />
+      )}
+
+      {/* PDF上の[...]クリックで表示する詳細ポップオーバー */}
+      {detailPopover && (
+        <HighlightDetailPopover
+          highlight={detailPopover.highlight}
+          anchorRect={detailPopover.rect}
+          onDelete={handleDeleteHighlight}
+          onClose={() => setDetailPopover(null)}
+        />
+      )}
     </div>
   );
 }

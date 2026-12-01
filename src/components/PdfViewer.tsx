@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
@@ -9,30 +9,163 @@ import type {
 } from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { FileUp, ZoomIn, ZoomOut, RotateCcw, Loader2 } from 'lucide-react';
+import { MarkerColor, StudyHighlight } from '@/types/study';
+
+export type SelectionAnchorRect = {
+  top: number;
+  left: number;
+  bottom: number;
+  right: number;
+  width: number;
+  height: number;
+};
 
 export type PdfTextSelection = {
   text: string;
   pageNumber: number;
+  rect: SelectionAnchorRect;
+};
+
+type RelativeRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+type HighlightOverlay = {
+  highlight: StudyHighlight;
+  rects: RelativeRect[];
+  badgePos: { left: number; top: number };
 };
 
 type PdfViewerProps = {
   pdfData: ArrayBuffer | null;
   pdfName: string;
   currentPage: number;
+  highlights: StudyHighlight[];
   onDocumentLoad: (totalPages: number) => void;
   onSelectText?: (selection: PdfTextSelection) => void;
+  onClickHighlight?: (highlight: StudyHighlight, rect: SelectionAnchorRect) => void;
   onSelectFile?: (file: File) => void;
 };
+
+const UNDERLINE_COLOR_MAP: Record<MarkerColor, string> = {
+  yellow: '#eab308',
+  green: '#10b981',
+  pink: '#f43f5e',
+};
+
+const BADGE_STYLE_MAP: Record<MarkerColor, string> = {
+  yellow: 'border-amber-400 bg-amber-100 text-amber-900 hover:bg-amber-200',
+  green: 'border-emerald-400 bg-emerald-100 text-emerald-900 hover:bg-emerald-200',
+  pink: 'border-rose-400 bg-rose-100 text-rose-900 hover:bg-rose-200',
+};
+
+function toAnchorRect(domRect: DOMRect): SelectionAnchorRect {
+  return {
+    top: domRect.top,
+    left: domRect.left,
+    bottom: domRect.bottom,
+    right: domRect.right,
+    width: domRect.width,
+    height: domRect.height,
+  };
+}
+
+/**
+ * textLayer内のTextノード列から空白を除去した文字位置マップを作成し、
+ * 保存済みハイライトの文・単語に対応するRangeの描画矩形を求める
+ */
+function computeHighlightOverlays(
+  textLayerEl: HTMLElement,
+  wrapperEl: HTMLElement,
+  pageHighlights: StudyHighlight[]
+): HighlightOverlay[] {
+  if (pageHighlights.length === 0) return [];
+
+  const walker = document.createTreeWalker(textLayerEl, NodeFilter.SHOW_TEXT);
+  const charRefs: Array<{ node: Text; offset: number }> = [];
+  let normalizedText = '';
+
+  let currentNode = walker.nextNode();
+  while (currentNode) {
+    const textNode = currentNode as Text;
+    const value = textNode.nodeValue ?? '';
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i];
+      if (!/\s/.test(ch)) {
+        charRefs.push({ node: textNode, offset: i });
+        normalizedText += ch;
+      }
+    }
+    currentNode = walker.nextNode();
+  }
+
+  if (charRefs.length === 0) return [];
+
+  const wrapperRect = wrapperEl.getBoundingClientRect();
+  const wrapperWidth = wrapperEl.clientWidth;
+  const overlays: HighlightOverlay[] = [];
+
+  for (const highlight of pageHighlights) {
+    const query = highlight.selectedText.replace(/\s+/g, '');
+    if (!query) continue;
+
+    const startIndex = normalizedText.indexOf(query);
+    if (startIndex === -1) continue;
+
+    const endIndex = startIndex + query.length - 1;
+    const startRef = charRefs[startIndex];
+    const endRef = charRefs[endIndex];
+    if (!startRef || !endRef) continue;
+
+    const range = document.createRange();
+    try {
+      range.setStart(startRef.node, startRef.offset);
+      range.setEnd(endRef.node, endRef.offset + 1);
+    } catch {
+      continue;
+    }
+
+    const clientRects = Array.from(range.getClientRects()).filter(
+      (r) => r.width > 0.5 && r.height > 0.5
+    );
+    if (clientRects.length === 0) continue;
+
+    const rects: RelativeRect[] = clientRects.map((r) => ({
+      left: r.left - wrapperRect.left,
+      top: r.top - wrapperRect.top,
+      width: r.width,
+      height: r.height,
+    }));
+
+    const lastRect = rects[rects.length - 1];
+    const badgeLeft = Math.max(0, Math.min(wrapperWidth - 28, lastRect.left + lastRect.width + 2));
+    const badgeTop = Math.max(0, lastRect.top + lastRect.height - 10);
+
+    overlays.push({
+      highlight,
+      rects,
+      badgePos: { left: badgeLeft, top: badgeTop },
+    });
+  }
+
+  return overlays;
+}
 
 export const PdfViewer: React.FC<PdfViewerProps> = ({
   pdfData,
   pdfName,
   currentPage,
+  highlights,
   onDocumentLoad,
   onSelectText,
+  onClickHighlight,
   onSelectFile,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const pageWrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
 
@@ -42,11 +175,22 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const [isLoadingDoc, setIsLoadingDoc] = useState<boolean>(false);
   const [isRenderingPage, setIsRenderingPage] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [textLayerVersion, setTextLayerVersion] = useState<number>(0);
 
   const onDocumentLoadRef = useRef(onDocumentLoad);
   useEffect(() => {
     onDocumentLoadRef.current = onDocumentLoad;
   }, [onDocumentLoad]);
+
+  const onSelectTextRef = useRef(onSelectText);
+  useEffect(() => {
+    onSelectTextRef.current = onSelectText;
+  }, [onSelectText]);
+
+  const currentPageRef = useRef(currentPage);
+  useEffect(() => {
+    currentPageRef.current = currentPage;
+  }, [currentPage]);
 
   // コンテナ幅の変化を監視してレスポンシブにフィットさせる
   useEffect(() => {
@@ -176,6 +320,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         });
 
         await textLayer.render();
+        if (!cancelled) {
+          setTextLayerVersion((v) => v + 1);
+        }
       } catch (err) {
         if (cancelled) return;
         const name = err instanceof Error ? err.name : '';
@@ -200,15 +347,23 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     };
   }, [activePdfDoc, currentPage, containerWidth, zoom]);
 
-  const onSelectTextRef = useRef(onSelectText);
-  useEffect(() => {
-    onSelectTextRef.current = onSelectText;
-  }, [onSelectText]);
+  const pageHighlights = useMemo(
+    () => highlights.filter((h) => h.pageNumber === currentPage),
+    [highlights, currentPage]
+  );
 
-  const currentPageRef = useRef(currentPage);
+  const [highlightOverlays, setHighlightOverlays] = useState<HighlightOverlay[]>([]);
+
+  // TextLayer描画後およびhighlights変更時にPDF上の下線と[...]位置を再計算
   useEffect(() => {
-    currentPageRef.current = currentPage;
-  }, [currentPage]);
+    const textLayerEl = textLayerRef.current;
+    const wrapperEl = pageWrapperRef.current;
+    if (!textLayerEl || !wrapperEl || !activePdfDoc || textLayerVersion === 0) {
+      return;
+    }
+    const nextOverlays = computeHighlightOverlays(textLayerEl, wrapperEl, pageHighlights);
+    setHighlightOverlays(nextOverlays);
+  }, [activePdfDoc, pageHighlights, textLayerVersion]);
 
   const captureSelection = () => {
     const callback = onSelectTextRef.current;
@@ -227,9 +382,15 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       (anchorNode && layer.contains(anchorNode)) ||
       (focusNode && layer.contains(focusNode));
 
-    if (isInsideLayer) {
-      callback({ text: selected, pageNumber: currentPageRef.current });
-    }
+    if (!isInsideLayer) return;
+
+    const range = selection.getRangeAt(0);
+    const domRect = range.getBoundingClientRect();
+    callback({
+      text: selected,
+      pageNumber: currentPageRef.current,
+      rect: toAnchorRect(domRect),
+    });
   };
 
   // iPhone Safariの選択ハンドル調整やPCドラッグ選択を確実に拾う
@@ -243,7 +404,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       }
       timerId = window.setTimeout(() => {
         captureSelection();
-      }, 120);
+      }, 150);
     };
 
     document.addEventListener('selectionchange', handleSelectionChange);
@@ -334,7 +495,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         className="relative min-h-[320px] w-full max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-2"
       >
         {(isLoadingDoc || isRenderingPage) && (
-          <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">
+          <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">
             <Loader2 className="h-3 w-3 animate-spin" />
             {isLoadingDoc ? 'PDF読込中...' : '描画中...'}
           </div>
@@ -347,6 +508,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         ) : (
           <div className="mx-auto flex justify-center">
             <div
+              ref={pageWrapperRef}
               className="relative bg-white shadow-sm"
               onMouseUp={captureSelection}
               onTouchEnd={() => {
@@ -359,6 +521,43 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
                 className="textLayer select-text"
                 style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
               />
+
+              {/* 保存済みマーカーの下線と[...]バッジ */}
+              <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
+                {highlightOverlays.map(({ highlight, rects, badgePos }) => (
+                  <React.Fragment key={highlight.id}>
+                    {rects.map((r, idx) => (
+                      <div
+                        key={`${highlight.id}-${idx}`}
+                        style={{
+                          left: `${r.left}px`,
+                          top: `${r.top}px`,
+                          width: `${r.width}px`,
+                          height: `${r.height}px`,
+                          borderBottom: `2.5px solid ${UNDERLINE_COLOR_MAP[highlight.color]}`,
+                        }}
+                        className="pointer-events-none absolute"
+                      />
+                    ))}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onClickHighlight?.(highlight, toAnchorRect(e.currentTarget.getBoundingClientRect()));
+                      }}
+                      style={{
+                        left: `${badgePos.left}px`,
+                        top: `${badgePos.top}px`,
+                      }}
+                      className={`pointer-events-auto absolute rounded border px-1 py-0 text-[10px] font-bold leading-tight shadow-sm transition ${BADGE_STYLE_MAP[highlight.color]}`}
+                      title="マーカー・メモを表示"
+                      aria-label={`マーカー「${highlight.selectedText}」の詳細を開く`}
+                    >
+                      [...]
+                    </button>
+                  </React.Fragment>
+                ))}
+              </div>
             </div>
           </div>
         )}
