@@ -1,14 +1,22 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ChapterBar } from '@/components/ChapterBar';
+import { PdfViewer } from '@/components/PdfViewer';
+import {
+  clearPdfFile,
+  loadPdfFile,
+  loadStudyState,
+  savePdfFile,
+  saveStudyState,
+} from '@/lib/storage';
 import { MarkerColor, QuizQuestion, StudyHighlight } from '@/types/study';
-import { Sparkles, BookOpenCheck, StickyNote, HelpCircle } from 'lucide-react';
-
-const STORAGE_KEY = 'sg_study_reader_state_v1';
+import { Sparkles, BookOpenCheck, StickyNote, HelpCircle, Trash2 } from 'lucide-react';
 
 export default function HomePage() {
   const [pdfName, setPdfName] = useState<string>('');
+  const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
+  const [isHydrated, setIsHydrated] = useState<boolean>(false);
   const [totalPages, setTotalPages] = useState<number>(480);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [visitedPages, setVisitedPages] = useState<number[]>([1]);
@@ -27,52 +35,101 @@ export default function HomePage() {
   const [quizList, setQuizList] = useState<QuizQuestion[]>([]);
   const [activeTab, setActiveTab] = useState<'reader' | 'quiz'>('reader');
 
-  // 起動時にローカル保存データを復元
+  // 起動時にローカル保存データ（進捗・マーカー＆IndexedDBのPDF）を復元
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (parsed.currentPage) setCurrentPage(parsed.currentPage);
-      if (parsed.totalPages) setTotalPages(parsed.totalPages);
-      if (Array.isArray(parsed.visitedPages)) setVisitedPages(parsed.visitedPages);
-      if (Array.isArray(parsed.highlights)) setHighlights(parsed.highlights);
-      if (parsed.pdfName) setPdfName(parsed.pdfName);
-    } catch {
-      // 読み込み失敗時は初期状態のまま継続
-    }
+    let active = true;
+    const restore = async () => {
+      try {
+        const [savedState, savedPdf] = await Promise.all([loadStudyState(), loadPdfFile()]);
+        if (!active) return;
+
+        if (savedState) {
+          setCurrentPage(savedState.currentPage);
+          setTotalPages(savedState.totalPages);
+          setVisitedPages(savedState.visitedPages);
+          setHighlights(savedState.highlights);
+          setPdfName(savedState.pdfName);
+        }
+
+        if (savedPdf) {
+          setPdfData(savedPdf.data);
+          setPdfName(savedPdf.name);
+        }
+      } finally {
+        if (active) {
+          setIsHydrated(true);
+        }
+      }
+    };
+
+    void restore();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // 進捗とマーカーを保存（後ほどWebGeminiでDB同期に拡張可能）
+  // 進捗とマーカーを保存（復元完了後のみ実行）
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          pdfName,
-          totalPages,
-          currentPage,
-          visitedPages,
-          highlights,
-        })
-      );
-    } catch {
-      // 容量超過時などは無視
-    }
-  }, [pdfName, totalPages, currentPage, visitedPages, highlights]);
+    if (!isHydrated) return;
+    void saveStudyState({
+      pdfName,
+      totalPages,
+      currentPage,
+      visitedPages,
+      highlights,
+    });
+  }, [isHydrated, pdfName, totalPages, currentPage, visitedPages, highlights]);
 
-  const handleGoToPage = (targetPage: number) => {
-    const clamped = Math.max(1, Math.min(totalPages, targetPage));
-    setCurrentPage(clamped);
-    setVisitedPages((prev) => (prev.includes(clamped) ? prev : [...prev, clamped]));
+  const handleGoToPage = useCallback(
+    (targetPage: number) => {
+      const clamped = Math.max(1, Math.min(totalPages, targetPage));
+      setCurrentPage(clamped);
+      setVisitedPages((prev) => (prev.includes(clamped) ? prev : [...prev, clamped]));
+    },
+    [totalPages]
+  );
+
+  const handleDocumentLoad = useCallback((numPages: number) => {
+    setTotalPages(numPages);
+    setCurrentPage((prev) => {
+      const clamped = Math.max(1, Math.min(numPages, prev));
+      setVisitedPages((visited) => (visited.includes(clamped) ? visited : [...visited, clamped]));
+      return clamped;
+    });
+  }, []);
+
+  const handleSelectPdfFile = async (file: File) => {
+    try {
+      const record = await savePdfFile(file);
+      const isDifferentPdf = pdfName !== '' && pdfName !== record.name;
+      setPdfData(record.data);
+      setPdfName(record.name);
+      if (isDifferentPdf) {
+        setCurrentPage(1);
+        setVisitedPages([1]);
+      } else {
+        handleGoToPage(1);
+      }
+    } catch {
+      // IndexedDB保存失敗時もメモリ上で表示は継続
+      const buffer = await file.arrayBuffer();
+      setPdfData(buffer);
+      setPdfName(file.name);
+      handleGoToPage(1);
+    }
   };
 
   const handlePdfUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setPdfName(file.name);
-    // Antigravity IDEで pdfjs-dist を組み込む際に実際の総ページ数をセットする想定
-    handleGoToPage(1);
+    void handleSelectPdfFile(file);
+    e.target.value = '';
+  };
+
+  const handleClearPdf = async () => {
+    await clearPdfFile();
+    setPdfData(null);
+    setPdfName('');
   };
 
   const handleSaveHighlight = () => {
@@ -203,57 +260,73 @@ export default function HomePage() {
               </button>
             </div>
 
-            <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
-              PDFを選ぶ
-              <input type="file" accept="application/pdf" onChange={handlePdfUpload} className="hidden" />
-            </label>
+            <div className="flex items-center gap-2">
+              <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                PDFを選ぶ
+                <input type="file" accept="application/pdf" onChange={handlePdfUpload} className="hidden" />
+              </label>
+              {pdfData && (
+                <button
+                  type="button"
+                  onClick={() => void handleClearPdf()}
+                  className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                  title="保存済みPDFを削除"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  削除
+                </button>
+              )}
+            </div>
           </div>
 
           {activeTab === 'reader' ? (
             <>
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>選択中PDF: {pdfName || '未選択（デモ表示中）'}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                <span className="truncate">
+                  選択中PDF: {pdfName || '未選択'}
+                </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => handleGoToPage(currentPage - 1)}
-                    className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50"
+                    disabled={currentPage <= 1}
+                    className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
                   >
                     前へ
                   </button>
+                  <span className="min-w-16 text-center font-medium text-slate-700">
+                    {currentPage} / {totalPages}
+                  </span>
                   <button
                     type="button"
                     onClick={() => handleGoToPage(currentPage + 1)}
-                    className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50"
+                    disabled={currentPage >= totalPages}
+                    className="rounded border border-slate-200 px-2.5 py-1 hover:bg-slate-50 disabled:opacity-40"
                   >
                     次へ
                   </button>
                 </div>
               </div>
 
-              {/* Antigravity IDE で pdfjs-dist 描画領域に差し替えるプレースホルダ */}
-              <div className="flex min-h-[360px] flex-col justify-between rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4">
-                <div>
-                  <p className="text-xs font-semibold text-blue-600">
-                    {currentPage} ページ目（PDF描画エリアの土台）
-                  </p>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-700">
-                    ここに `pdfjs-dist` で描画したPDFページとテキストレイヤーが表示されます。
-                    右側のパネルから用語・文章を入力するか、選択したテキストに対してマーカー・メモ・AI用語解説を保存できます。
-                  </p>
-                </div>
+              <PdfViewer
+                pdfData={pdfData}
+                pdfName={pdfName}
+                currentPage={currentPage}
+                onDocumentLoad={handleDocumentLoad}
+                onSelectText={(text) => setSelectedText(text)}
+                onSelectFile={(file) => void handleSelectPdfFile(file)}
+              />
 
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={handleGenerateSampleQuiz}
-                    disabled={isAiLoading}
-                    className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    {isAiLoading ? '生成中...' : 'この章・マーカーからAI練習問題を生成'}
-                  </button>
-                </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleGenerateSampleQuiz}
+                  disabled={isAiLoading}
+                  className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {isAiLoading ? '生成中...' : 'この章・マーカーからAI練習問題を生成'}
+                </button>
               </div>
             </>
           ) : (
