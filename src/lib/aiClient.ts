@@ -101,43 +101,98 @@ async function requestGeminiModel(
   return { ok: true, text };
 }
 
+type GeminiModelListResponse = {
+  models?: Array<{
+    name?: string;
+    supportedGenerationMethods?: string[];
+  }>;
+};
+
+async function listAvailableGeminiModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as GeminiModelListResponse;
+    const names = (data.models ?? [])
+      .filter(
+        (m) =>
+          typeof m.name === 'string' &&
+          m.name.includes('gemini') &&
+          !m.name.includes('embedding') &&
+          !m.name.includes('tts') &&
+          !m.name.includes('image') &&
+          !m.name.includes('robotics') &&
+          !m.name.includes('computer-use') &&
+          !m.name.includes('deep-research') &&
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent')
+      )
+      .map((m) => (m.name as string).replace(/^models\//, ''));
+
+    // flash系を優先し、次にその他geminiモデルを試す
+    return names.sort((a, b) => {
+      const aFlash = a.includes('flash') ? 0 : 1;
+      const bFlash = b.includes('flash') ? 0 : 1;
+      return aFlash - bFlash;
+    });
+  } catch {
+    return [];
+  }
+}
+
 async function callGemini(options: AiRequestOptions, apiKey: string): Promise<string> {
   const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash';
-  const candidateModels = Array.from(
-    new Set([primaryModel, 'gemini-3.8-flash-lite'])
-  );
-
-  let lastStatus = 500;
+  let hadTransientError = false;
   let lastMessage = 'Gemini APIの呼び出しに失敗しました。';
 
-  for (const model of candidateModels) {
+  const tryModel = async (model: string): Promise<string | null> => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const result = await requestGeminiModel(model, options, apiKey);
       if (result.ok) {
         return result.text;
       }
 
-      lastStatus = result.status;
       lastMessage = result.message;
 
       const isTransient =
         TRANSIENT_STATUS_CODES.has(result.status) || isHighDemandMessage(result.message);
 
-      if (!isTransient) {
-        // 404等のモデル未対応エラーは次候補モデルへフォールバック
-        if (result.status === 404) {
-          break;
+      if (isTransient) {
+        hadTransientError = true;
+        if (attempt === 0) {
+          await sleep(700);
+          continue;
         }
-        throw new Error(result.message);
+        return null;
       }
 
-      if (attempt === 0) {
-        await sleep(700);
+      if (result.status === 404) {
+        return null;
       }
+
+      throw new Error(result.message);
+    }
+    return null;
+  };
+
+  const primaryText = await tryModel(primaryModel);
+  if (primaryText !== null) {
+    return primaryText;
+  }
+
+  // プライマリモデルが混雑または利用不可の場合、ListModelsから利用可能な他モデルを探索してフォールバック
+  const availableModels = await listAvailableGeminiModels(apiKey);
+  for (const fallbackModel of availableModels) {
+    if (fallbackModel === primaryModel) continue;
+    const text = await tryModel(fallbackModel);
+    if (text !== null) {
+      return text;
     }
   }
 
-  if (TRANSIENT_STATUS_CODES.has(lastStatus) || isHighDemandMessage(lastMessage)) {
+  if (hadTransientError) {
     throw new AiBusyError(
       '現在AIサーバーへのアクセスが集中しています。数秒おいてもう一度お試しください。'
     );
