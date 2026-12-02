@@ -16,8 +16,13 @@ import {
   Loader2,
   ChevronLeft,
   ChevronRight,
+  Columns2,
+  FileText,
 } from 'lucide-react';
 import { MarkerColor, StudyHighlight } from '@/types/study';
+
+export type PdfViewMode = 'single' | 'spread';
+export type SpreadOffset = 0 | 1;
 
 export type SelectionAnchorRect = {
   top: number;
@@ -52,8 +57,12 @@ type PdfViewerProps = {
   pdfName: string;
   currentPage: number;
   totalPages: number;
+  viewMode: PdfViewMode;
+  spreadOffset: SpreadOffset;
   highlights: StudyHighlight[];
   onDocumentLoad: (totalPages: number) => void;
+  onChangeViewMode: (mode: PdfViewMode) => void;
+  onToggleSpreadOffset: () => void;
   onPrevPage?: () => void;
   onNextPage?: () => void;
   onSelectText?: (selection: PdfTextSelection) => void;
@@ -73,6 +82,37 @@ const BADGE_STYLE_MAP: Record<MarkerColor, string> = {
   green: 'border-emerald-400 bg-emerald-100 text-emerald-900 hover:bg-emerald-200',
   pink: 'border-rose-400 bg-rose-100 text-rose-900 hover:bg-rose-200',
 };
+
+export function getDisplayedPages(
+  currentPage: number,
+  totalPages: number,
+  viewMode: PdfViewMode,
+  spreadOffset: SpreadOffset
+): number[] {
+  const safeTotal = Math.max(1, totalPages);
+  const clamped = Math.max(1, Math.min(safeTotal, currentPage));
+  if (viewMode === 'single') {
+    return [clamped];
+  }
+
+  // spreadOffset === 1 のときは1ページ目を表紙として単独表示し、以降 (2,3), (4,5)... にする
+  if (spreadOffset === 1 && clamped === 1) {
+    return [1];
+  }
+
+  const pairStart =
+    spreadOffset === 0
+      ? clamped % 2 === 1
+        ? clamped
+        : clamped - 1
+      : clamped % 2 === 0
+        ? clamped
+        : clamped - 1;
+
+  const safeStart = Math.max(1, pairStart);
+  const second = safeStart + 1 <= safeTotal ? safeStart + 1 : null;
+  return second ? [safeStart, second] : [safeStart];
+}
 
 function toAnchorRect(domRect: DOMRect): SelectionAnchorRect {
   return {
@@ -166,13 +206,210 @@ function computeHighlightOverlays(
   return overlays;
 }
 
+type PdfPageCanvasProps = {
+  pdfDoc: PDFDocumentProxy;
+  pageNumber: number;
+  targetWidth: number;
+  zoom: number;
+  pageHighlights: StudyHighlight[];
+  onRenderingChange: (pageNumber: number, rendering: boolean) => void;
+  onRenderError: (message: string) => void;
+  onMouseSelectionStart: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onTouchSelectionStart: () => void;
+  onTouchSelectionEnd: () => void;
+  onRegisterTextLayer: (pageNumber: number, el: HTMLDivElement | null) => void;
+  onClickHighlight?: (highlight: StudyHighlight, rect: SelectionAnchorRect) => void;
+};
+
+const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
+  pdfDoc,
+  pageNumber,
+  targetWidth,
+  zoom,
+  pageHighlights,
+  onRenderingChange,
+  onRenderError,
+  onMouseSelectionStart,
+  onTouchSelectionStart,
+  onTouchSelectionEnd,
+  onRegisterTextLayer,
+  onClickHighlight,
+}) => {
+  const pageWrapperRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const [textLayerVersion, setTextLayerVersion] = useState<number>(0);
+  const [highlightOverlays, setHighlightOverlays] = useState<HighlightOverlay[]>([]);
+
+  const setTextLayerNode = useCallback(
+    (el: HTMLDivElement | null) => {
+      textLayerRef.current = el;
+      onRegisterTextLayer(pageNumber, el);
+    },
+    [onRegisterTextLayer, pageNumber]
+  );
+
+  useEffect(() => {
+    if (targetWidth <= 0) return;
+    const canvas = canvasRef.current;
+    const textLayerContainer = textLayerRef.current;
+    if (!canvas || !textLayerContainer) return;
+
+    let cancelled = false;
+    let renderTask: RenderTask | null = null;
+    let textLayer: TextLayer | null = null;
+
+    const renderPage = async () => {
+      onRenderingChange(pageNumber, true);
+      onRenderError('');
+      try {
+        const pdfjsLib = await import('pdfjs-dist');
+        const safePageNumber = Math.max(1, Math.min(pdfDoc.numPages, pageNumber));
+        const page = await pdfDoc.getPage(safePageNumber);
+        if (cancelled) return;
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        const fitScale = targetWidth / baseViewport.width;
+        const scale = Math.max(0.3, fitScale * zoom);
+        const viewport = page.getViewport({ scale });
+
+        const outputScale = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(viewport.width * outputScale);
+        canvas.height = Math.floor(viewport.height * outputScale);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+        const transform =
+          outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
+
+        renderTask = page.render({
+          canvas,
+          viewport,
+          transform,
+        });
+
+        await renderTask.promise;
+        if (cancelled) return;
+
+        textLayerContainer.innerHTML = '';
+        textLayerContainer.style.setProperty('--scale-factor', String(scale));
+        textLayerContainer.style.setProperty('--user-unit', '1');
+        textLayerContainer.style.setProperty('--total-scale-factor', String(scale));
+        textLayerContainer.style.setProperty('--scale-round-x', '1px');
+        textLayerContainer.style.setProperty('--scale-round-y', '1px');
+        pdfjsLib.setLayerDimensions(textLayerContainer, viewport);
+
+        textLayer = new pdfjsLib.TextLayer({
+          textContentSource: page.streamTextContent(),
+          container: textLayerContainer,
+          viewport,
+        });
+
+        await textLayer.render();
+        if (!cancelled) {
+          setTextLayerVersion((v) => v + 1);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'RenderingCancelledException' || name === 'AbortException') {
+          return;
+        }
+        const message = err instanceof Error ? err.message : 'ページの描画に失敗しました。';
+        onRenderError(message);
+      } finally {
+        if (!cancelled) {
+          onRenderingChange(pageNumber, false);
+        }
+      }
+    };
+
+    void renderPage();
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+      textLayer?.cancel();
+    };
+  }, [pdfDoc, pageNumber, targetWidth, zoom, onRenderingChange, onRenderError]);
+
+  useEffect(() => {
+    const textLayerEl = textLayerRef.current;
+    const wrapperEl = pageWrapperRef.current;
+    if (!textLayerEl || !wrapperEl || textLayerVersion === 0) {
+      return;
+    }
+    const nextOverlays = computeHighlightOverlays(textLayerEl, wrapperEl, pageHighlights);
+    setHighlightOverlays(nextOverlays);
+  }, [pageHighlights, textLayerVersion]);
+
+  return (
+    <div
+      ref={pageWrapperRef}
+      className="relative shrink-0 bg-white shadow-sm"
+      onMouseDown={onMouseSelectionStart}
+      onTouchStart={onTouchSelectionStart}
+      onTouchEnd={onTouchSelectionEnd}
+    >
+      <canvas ref={canvasRef} className="block" />
+      <div
+        ref={setTextLayerNode}
+        data-pdf-text-layer="true"
+        className="textLayer select-text"
+        style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
+      />
+
+      {/* 保存済みマーカーの下線と[...]バッジ */}
+      <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
+        {highlightOverlays.map(({ highlight, rects, badgePos }) => (
+          <React.Fragment key={highlight.id}>
+            {rects.map((r, idx) => (
+              <div
+                key={`${highlight.id}-${idx}`}
+                style={{
+                  left: `${r.left}px`,
+                  top: `${r.top}px`,
+                  width: `${r.width}px`,
+                  height: `${r.height}px`,
+                  borderBottom: `2.5px solid ${UNDERLINE_COLOR_MAP[highlight.color]}`,
+                }}
+                className="pointer-events-none absolute"
+              />
+            ))}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClickHighlight?.(highlight, toAnchorRect(e.currentTarget.getBoundingClientRect()));
+              }}
+              style={{
+                left: `${badgePos.left}px`,
+                top: `${badgePos.top}px`,
+              }}
+              className={`pointer-events-auto absolute rounded border px-1 py-0 text-[10px] font-bold leading-tight shadow-sm transition ${BADGE_STYLE_MAP[highlight.color]}`}
+              title="マーカー・メモを表示"
+              aria-label={`マーカー「${highlight.selectedText}」の詳細を開く`}
+            >
+              [...]
+            </button>
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 export const PdfViewer: React.FC<PdfViewerProps> = ({
   pdfData,
   pdfName,
   currentPage,
   totalPages,
+  viewMode,
+  spreadOffset,
   highlights,
   onDocumentLoad,
+  onChangeViewMode,
+  onToggleSpreadOffset,
   onPrevPage,
   onNextPage,
   onSelectText,
@@ -181,17 +418,14 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   onSelectFile,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const pageWrapperRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const textLayerRefsMap = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [zoom, setZoom] = useState<number>(1);
   const [isLoadingDoc, setIsLoadingDoc] = useState<boolean>(false);
-  const [isRenderingPage, setIsRenderingPage] = useState<boolean>(false);
+  const [renderingPages, setRenderingPages] = useState<Record<number, boolean>>({});
   const [errorMessage, setErrorMessage] = useState<string>('');
-  const [textLayerVersion, setTextLayerVersion] = useState<number>(0);
 
   const onDocumentLoadRef = useRef(onDocumentLoad);
   useEffect(() => {
@@ -208,12 +442,24 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     onSelectionStateChangeRef.current = onSelectionStateChange;
   }, [onSelectionStateChange]);
 
-  const isSelectingRef = useRef<boolean>(false);
+  const isMouseSelectingRef = useRef<boolean>(false);
+  const lastInputTypeRef = useRef<'mouse' | 'touch'>('mouse');
+  const touchSelectionTimerRef = useRef<number | undefined>(undefined);
 
-  const currentPageRef = useRef(currentPage);
-  useEffect(() => {
-    currentPageRef.current = currentPage;
-  }, [currentPage]);
+  const handleRegisterTextLayer = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
+    if (el) {
+      textLayerRefsMap.current.set(pageNumber, el);
+    } else {
+      textLayerRefsMap.current.delete(pageNumber);
+    }
+  }, []);
+
+  const handleRenderingChange = useCallback((pageNumber: number, rendering: boolean) => {
+    setRenderingPages((prev) => {
+      if (prev[pageNumber] === rendering) return prev;
+      return { ...prev, [pageNumber]: rendering };
+    });
+  }, []);
 
   // コンテナ幅の変化を監視してレスポンシブにフィットさせる
   useEffect(() => {
@@ -250,7 +496,6 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         const pdfjsLib = await import('pdfjs-dist');
         pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
-        // pdfjs-distがワーカーへバッファを転送(detach)しても元データを壊さないようコピーを渡す
         loadingTask = pdfjsLib.getDocument({
           data: new Uint8Array(pdfData.slice(0)),
         });
@@ -286,215 +531,143 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     };
   }, [pdfData]);
 
-  // 現在ページをCanvasとTextLayerに描画する
-  useEffect(() => {
-    if (!activePdfDoc || containerWidth <= 0) return;
-
-    const canvas = canvasRef.current;
-    const textLayerContainer = textLayerRef.current;
-    if (!canvas || !textLayerContainer) return;
-
-    let cancelled = false;
-    let renderTask: RenderTask | null = null;
-    let textLayer: TextLayer | null = null;
-
-    const renderCurrentPage = async () => {
-      setIsRenderingPage(true);
-      setErrorMessage('');
-      try {
-        const pdfjsLib = await import('pdfjs-dist');
-        const safePageNumber = Math.max(1, Math.min(activePdfDoc.numPages, currentPage));
-        const page = await activePdfDoc.getPage(safePageNumber);
-        if (cancelled) return;
-
-        const baseViewport = page.getViewport({ scale: 1 });
-        const fitScale = containerWidth / baseViewport.width;
-        const scale = Math.max(0.4, fitScale * zoom);
-        const viewport = page.getViewport({ scale });
-
-        const outputScale = window.devicePixelRatio || 1;
-        canvas.width = Math.floor(viewport.width * outputScale);
-        canvas.height = Math.floor(viewport.height * outputScale);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-        const transform =
-          outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
-
-        renderTask = page.render({
-          canvas,
-          viewport,
-          transform,
-        });
-
-        await renderTask.promise;
-        if (cancelled) return;
-
-        // テキストレイヤーを再構築（pdf_viewer.css が参照する全スケール変数を設定）
-        textLayerContainer.innerHTML = '';
-        textLayerContainer.style.setProperty('--scale-factor', String(scale));
-        textLayerContainer.style.setProperty('--user-unit', '1');
-        textLayerContainer.style.setProperty('--total-scale-factor', String(scale));
-        textLayerContainer.style.setProperty('--scale-round-x', '1px');
-        textLayerContainer.style.setProperty('--scale-round-y', '1px');
-        pdfjsLib.setLayerDimensions(textLayerContainer, viewport);
-
-        textLayer = new pdfjsLib.TextLayer({
-          textContentSource: page.streamTextContent(),
-          container: textLayerContainer,
-          viewport,
-        });
-
-        await textLayer.render();
-        if (!cancelled) {
-          setTextLayerVersion((v) => v + 1);
-        }
-      } catch (err) {
-        if (cancelled) return;
-        const name = err instanceof Error ? err.name : '';
-        if (name === 'RenderingCancelledException' || name === 'AbortException') {
-          return;
-        }
-        const message = err instanceof Error ? err.message : 'ページの描画に失敗しました。';
-        setErrorMessage(message);
-      } finally {
-        if (!cancelled) {
-          setIsRenderingPage(false);
-        }
-      }
-    };
-
-    void renderCurrentPage();
-
-    return () => {
-      cancelled = true;
-      renderTask?.cancel();
-      textLayer?.cancel();
-    };
-  }, [activePdfDoc, currentPage, containerWidth, zoom]);
-
-  const pageHighlights = useMemo(
-    () => highlights.filter((h) => h.pageNumber === currentPage),
-    [highlights, currentPage]
+  const displayedPages = useMemo(
+    () => getDisplayedPages(currentPage, activePdfDoc?.numPages ?? totalPages, viewMode, spreadOffset),
+    [currentPage, activePdfDoc?.numPages, totalPages, viewMode, spreadOffset]
   );
 
-  const [highlightOverlays, setHighlightOverlays] = useState<HighlightOverlay[]>([]);
-
-  // TextLayer描画後およびhighlights変更時にPDF上の下線と[...]位置を再計算
-  useEffect(() => {
-    const textLayerEl = textLayerRef.current;
-    const wrapperEl = pageWrapperRef.current;
-    if (!textLayerEl || !wrapperEl || !activePdfDoc || textLayerVersion === 0) {
-      return;
+  const pageTargetWidth = useMemo(() => {
+    if (containerWidth <= 0) return 0;
+    if (viewMode === 'spread' && displayedPages.length === 2) {
+      return Math.max(120, Math.floor((containerWidth - 8) / 2));
     }
-    const nextOverlays = computeHighlightOverlays(textLayerEl, wrapperEl, pageHighlights);
-    setHighlightOverlays(nextOverlays);
-  }, [activePdfDoc, pageHighlights, textLayerVersion]);
+    return containerWidth;
+  }, [containerWidth, viewMode, displayedPages.length]);
 
   const captureSelection = useCallback(() => {
     const callback = onSelectTextRef.current;
-    const layer = textLayerRef.current;
-    if (!callback || !layer) return;
+    if (!callback) return;
 
     const selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return;
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return;
 
     const selected = selection.toString().replace(/\s+/g, ' ').trim();
     if (!selected) return;
 
     const anchorNode = selection.anchorNode;
     const focusNode = selection.focusNode;
-    const isInsideLayer =
-      (anchorNode && layer.contains(anchorNode)) ||
-      (focusNode && layer.contains(focusNode));
 
-    if (!isInsideLayer) return;
+    let matchedPage: number | null = null;
+    for (const [pageNum, layerEl] of textLayerRefsMap.current.entries()) {
+      if (
+        (anchorNode && layerEl.contains(anchorNode)) ||
+        (focusNode && layerEl.contains(focusNode))
+      ) {
+        matchedPage = pageNum;
+        break;
+      }
+    }
+
+    if (matchedPage === null) return;
 
     const range = selection.getRangeAt(0);
     const domRect = range.getBoundingClientRect();
     callback({
       text: selected,
-      pageNumber: currentPageRef.current,
+      pageNumber: matchedPage,
       rect: toAnchorRect(domRect),
     });
   }, []);
 
-  const selectionTimerRef = useRef<number | undefined>(undefined);
-
-  const handleSelectionStart = () => {
-    if (selectionTimerRef.current !== undefined) {
-      window.clearTimeout(selectionTimerRef.current);
-      selectionTimerRef.current = undefined;
-    }
-    isSelectingRef.current = true;
+  const handleMouseSelectionStart = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    lastInputTypeRef.current = 'mouse';
+    isMouseSelectingRef.current = true;
     onSelectionStateChangeRef.current?.(true);
-  };
+  }, []);
 
-  const finishSelection = useCallback(
-    (delayMs: number) => {
-      if (selectionTimerRef.current !== undefined) {
-        window.clearTimeout(selectionTimerRef.current);
-      }
-      selectionTimerRef.current = window.setTimeout(() => {
-        selectionTimerRef.current = undefined;
-        isSelectingRef.current = false;
-        onSelectionStateChangeRef.current?.(false);
-        captureSelection();
-      }, delayMs);
-    },
-    [captureSelection]
-  );
+  const handleTouchSelectionStart = useCallback(() => {
+    lastInputTypeRef.current = 'touch';
+    if (touchSelectionTimerRef.current !== undefined) {
+      window.clearTimeout(touchSelectionTimerRef.current);
+      touchSelectionTimerRef.current = undefined;
+    }
+    onSelectionStateChangeRef.current?.(true);
+  }, []);
 
-  // window上のpointerup/touchendとiPhoneのselectionchangeを監視し、選択完了後すぐポップアップを表示する
+  const handleTouchSelectionEnd = useCallback(() => {
+    if (touchSelectionTimerRef.current !== undefined) {
+      window.clearTimeout(touchSelectionTimerRef.current);
+    }
+    touchSelectionTimerRef.current = window.setTimeout(() => {
+      touchSelectionTimerRef.current = undefined;
+      onSelectionStateChangeRef.current?.(false);
+      captureSelection();
+    }, 90);
+  }, [captureSelection]);
+
+  // 左クリック長押し選択のリリース時、即座にポップアップを表示する
   useEffect(() => {
     if (!pdfData) return;
 
-    const handleGlobalPointerUp = (e: PointerEvent) => {
-      if (!isSelectingRef.current) return;
-      const delay = e.pointerType === 'touch' ? 90 : 15;
-      finishSelection(delay);
+    const handleWindowMouseUp = (e: MouseEvent) => {
+      if (e.button !== 0 || !isMouseSelectingRef.current) return;
+      isMouseSelectingRef.current = false;
+      onSelectionStateChangeRef.current?.(false);
+      window.requestAnimationFrame(() => {
+        captureSelection();
+      });
     };
 
     const handleSelectionChange = () => {
-      const layer = textLayerRef.current;
+      // マウス操作時はwindow mouseupで確定するためselectionchangeでは隠さない
+      if (lastInputTypeRef.current === 'mouse') return;
+
       const selection = window.getSelection();
-      if (!layer || !selection || selection.rangeCount === 0) return;
+      if (!selection || selection.rangeCount === 0) return;
 
       const anchorNode = selection.anchorNode;
       const focusNode = selection.focusNode;
-      const isInsideLayer =
-        (anchorNode && layer.contains(anchorNode)) ||
-        (focusNode && layer.contains(focusNode));
-      if (!isInsideLayer) return;
-
-      // ドラッグ中はpointerupで確定させるため、ここでは何もしない
-      if (isSelectingRef.current) return;
-
-      // スマホの選択ハンドル調整など、pointerdownを経由しない選択変更の確定を待つ
-      onSelectionStateChangeRef.current?.(true);
-      if (selectionTimerRef.current !== undefined) {
-        window.clearTimeout(selectionTimerRef.current);
+      let isInsideAnyLayer = false;
+      for (const layerEl of textLayerRefsMap.current.values()) {
+        if (
+          (anchorNode && layerEl.contains(anchorNode)) ||
+          (focusNode && layerEl.contains(focusNode))
+        ) {
+          isInsideAnyLayer = true;
+          break;
+        }
       }
-      selectionTimerRef.current = window.setTimeout(() => {
-        selectionTimerRef.current = undefined;
+      if (!isInsideAnyLayer) return;
+
+      onSelectionStateChangeRef.current?.(true);
+      if (touchSelectionTimerRef.current !== undefined) {
+        window.clearTimeout(touchSelectionTimerRef.current);
+      }
+      touchSelectionTimerRef.current = window.setTimeout(() => {
+        touchSelectionTimerRef.current = undefined;
         onSelectionStateChangeRef.current?.(false);
         captureSelection();
       }, 180);
     };
 
-    window.addEventListener('pointerup', handleGlobalPointerUp);
-    window.addEventListener('pointercancel', handleGlobalPointerUp);
+    window.addEventListener('mouseup', handleWindowMouseUp);
     document.addEventListener('selectionchange', handleSelectionChange);
 
     return () => {
-      window.removeEventListener('pointerup', handleGlobalPointerUp);
-      window.removeEventListener('pointercancel', handleGlobalPointerUp);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
       document.removeEventListener('selectionchange', handleSelectionChange);
-      if (selectionTimerRef.current !== undefined) {
-        window.clearTimeout(selectionTimerRef.current);
+      if (touchSelectionTimerRef.current !== undefined) {
+        window.clearTimeout(touchSelectionTimerRef.current);
       }
     };
-  }, [pdfData, captureSelection, finishSelection]);
+  }, [pdfData, captureSelection]);
+
+  const isRenderingAnyPage = displayedPages.some((p) => renderingPages[p]);
+  const effectiveTotalPages = activePdfDoc?.numPages ?? totalPages;
+  const canGoPrev = Boolean(onPrevPage) && displayedPages[0] > 1;
+  const canGoNext =
+    Boolean(onNextPage) && displayedPages[displayedPages.length - 1] < effectiveTotalPages;
 
   if (!pdfData) {
     return (
@@ -533,7 +706,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         <button
           type="button"
           onClick={onPrevPage}
-          disabled={!onPrevPage || currentPage <= 1}
+          disabled={!canGoPrev}
           className="flex w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9"
           aria-label="前のページへ"
           title="前のページへ"
@@ -546,7 +719,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           ref={containerRef}
           className="relative min-h-[320px] min-w-0 flex-1 overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-2"
         >
-          {(isLoadingDoc || isRenderingPage) && (
+          {(isLoadingDoc || isRenderingAnyPage) && (
             <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">
               <Loader2 className="h-3 w-3 animate-spin" />
               {isLoadingDoc ? 'PDF読込中...' : '描画中...'}
@@ -558,68 +731,34 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               {activeError}
             </div>
           ) : (
-            <div className="mx-auto flex justify-center">
-              <div
-                ref={pageWrapperRef}
-                className="relative bg-white shadow-sm"
-                onMouseDown={handleSelectionStart}
-                onMouseUp={() => finishSelection(15)}
-                onTouchStart={handleSelectionStart}
-                onTouchEnd={() => finishSelection(90)}
-              >
-                <canvas ref={canvasRef} className="block" />
-                <div
-                  ref={textLayerRef}
-                  data-pdf-text-layer="true"
-                  className="textLayer select-text"
-                  style={{ WebkitUserSelect: 'text', userSelect: 'text' }}
-                />
-
-                {/* 保存済みマーカーの下線と[...]バッジ */}
-                <div className="pointer-events-none absolute inset-0 z-10 overflow-visible">
-                  {highlightOverlays.map(({ highlight, rects, badgePos }) => (
-                    <React.Fragment key={highlight.id}>
-                      {rects.map((r, idx) => (
-                        <div
-                          key={`${highlight.id}-${idx}`}
-                          style={{
-                            left: `${r.left}px`,
-                            top: `${r.top}px`,
-                            width: `${r.width}px`,
-                            height: `${r.height}px`,
-                            borderBottom: `2.5px solid ${UNDERLINE_COLOR_MAP[highlight.color]}`,
-                          }}
-                          className="pointer-events-none absolute"
-                        />
-                      ))}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onClickHighlight?.(highlight, toAnchorRect(e.currentTarget.getBoundingClientRect()));
-                        }}
-                        style={{
-                          left: `${badgePos.left}px`,
-                          top: `${badgePos.top}px`,
-                        }}
-                        className={`pointer-events-auto absolute rounded border px-1 py-0 text-[10px] font-bold leading-tight shadow-sm transition ${BADGE_STYLE_MAP[highlight.color]}`}
-                        title="マーカー・メモを表示"
-                        aria-label={`マーカー「${highlight.selectedText}」の詳細を開く`}
-                      >
-                        [...]
-                      </button>
-                    </React.Fragment>
-                  ))}
-                </div>
+            activePdfDoc && (
+              <div className="mx-auto flex w-fit items-start justify-center gap-2">
+                {displayedPages.map((pageNum) => (
+                  <PdfPageCanvas
+                    key={pageNum}
+                    pdfDoc={activePdfDoc}
+                    pageNumber={pageNum}
+                    targetWidth={pageTargetWidth}
+                    zoom={zoom}
+                    pageHighlights={highlights.filter((h) => h.pageNumber === pageNum)}
+                    onRenderingChange={handleRenderingChange}
+                    onRenderError={setErrorMessage}
+                    onMouseSelectionStart={handleMouseSelectionStart}
+                    onTouchSelectionStart={handleTouchSelectionStart}
+                    onTouchSelectionEnd={handleTouchSelectionEnd}
+                    onRegisterTextLayer={handleRegisterTextLayer}
+                    onClickHighlight={onClickHighlight}
+                  />
+                ))}
               </div>
-            </div>
+            )
           )}
         </div>
 
         <button
           type="button"
           onClick={onNextPage}
-          disabled={!onNextPage || currentPage >= totalPages}
+          disabled={!canGoNext}
           className="flex w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9"
           aria-label="次のページへ"
           title="次のページへ"
@@ -629,44 +768,91 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         </button>
       </div>
 
-      {/* PDF表示下部の拡大・縮小コントロール */}
+      {/* PDF表示下部の表示切替・拡大縮小コントロール */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
         <span className="min-w-0 flex-1 truncate font-medium text-slate-700" title={pdfName}>
           {pdfName}
         </span>
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))}
-            className="flex min-h-9 min-w-9 items-center justify-center rounded border border-slate-200 bg-white p-1.5 hover:bg-slate-100 sm:min-h-0 sm:min-w-0 sm:p-1"
-            aria-label="縮小"
-            title="縮小"
-          >
-            <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-          </button>
-          <span className="min-w-11 text-center font-medium">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
-            className="flex min-h-9 min-w-9 items-center justify-center rounded border border-slate-200 bg-white p-1.5 hover:bg-slate-100 sm:min-h-0 sm:min-w-0 sm:p-1"
-            aria-label="拡大"
-            title="拡大"
-          >
-            <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-          </button>
-          {zoom !== 1 && (
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 単ページ / 見開き 切替 */}
+          <div className="flex items-center rounded-lg border border-slate-200 bg-white p-0.5">
             <button
               type="button"
-              onClick={() => setZoom(1)}
-              className="flex min-h-9 min-w-9 items-center justify-center rounded border border-slate-200 bg-white p-1.5 hover:bg-slate-100 sm:min-h-0 sm:min-w-0 sm:p-1"
-              aria-label="幅に合わせる"
-              title="幅に合わせる"
+              onClick={() => onChangeViewMode('single')}
+              className={`inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition sm:min-h-0 ${
+                viewMode === 'single'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
             >
-              <RotateCcw className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <FileText className="h-3 w-3" />
+              単ページ
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('spread')}
+              className={`inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition sm:min-h-0 ${
+                viewMode === 'spread'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Columns2 className="h-3 w-3" />
+              見開き
+            </button>
+          </div>
+
+          {viewMode === 'spread' && (
+            <button
+              type="button"
+              onClick={onToggleSpreadOffset}
+              className={`min-h-8 rounded-lg border px-2 py-1 text-[11px] font-medium transition sm:min-h-0 ${
+                spreadOffset === 1
+                  ? 'border-blue-300 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+              }`}
+              title="PDFに表紙が含まれる場合、見開きの組み合わせを1ページずらします"
+            >
+              {spreadOffset === 1 ? '表紙ズレ: 1p単独' : '表紙ズレ: なし'}
             </button>
           )}
+
+          {/* 拡大・縮小 */}
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.15).toFixed(2))))}
+              className="flex min-h-8 min-w-8 items-center justify-center rounded border border-slate-200 bg-white p-1 hover:bg-slate-100 sm:min-h-0 sm:min-w-0"
+              aria-label="縮小"
+              title="縮小"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <span className="min-w-10 text-center font-medium">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
+              className="flex min-h-8 min-w-8 items-center justify-center rounded border border-slate-200 bg-white p-1 hover:bg-slate-100 sm:min-h-0 sm:min-w-0"
+              aria-label="拡大"
+              title="拡大"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            {zoom !== 1 && (
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="flex min-h-8 min-w-8 items-center justify-center rounded border border-slate-200 bg-white p-1 hover:bg-slate-100 sm:min-h-0 sm:min-w-0"
+                aria-label="幅に合わせる"
+                title="幅に合わせる"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

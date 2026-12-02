@@ -1,9 +1,15 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChapterBar } from '@/components/ChapterBar';
 import { HighlightDetailPopover, HighlightPopup } from '@/components/HighlightPopup';
-import { PdfViewer, SelectionAnchorRect } from '@/components/PdfViewer';
+import {
+  getDisplayedPages,
+  PdfViewer,
+  PdfViewMode,
+  SelectionAnchorRect,
+  SpreadOffset,
+} from '@/components/PdfViewer';
 import { QuizPanel } from '@/components/QuizPanel';
 import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
 import {
@@ -35,6 +41,8 @@ export default function HomePage() {
   const [totalPages, setTotalPages] = useState<number>(480);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [visitedPages, setVisitedPages] = useState<number[]>([1]);
+  const [viewMode, setViewMode] = useState<PdfViewMode>('single');
+  const [spreadOffset, setSpreadOffset] = useState<SpreadOffset>(0);
 
   // 章マスタ（Firebase / ローカル保存）
   const [chapters, setChapters] = useState<ChapterItem[]>(SG_CHAPTERS);
@@ -164,14 +172,55 @@ export default function HomePage() {
     }
   };
 
+  const displayedPages = useMemo(
+    () => getDisplayedPages(currentPage, totalPages, viewMode, spreadOffset),
+    [currentPage, totalPages, viewMode, spreadOffset]
+  );
+
+  const markPagesVisited = useCallback((pages: number[]) => {
+    setVisitedPages((prev) => {
+      const missing = pages.filter((p) => !prev.includes(p));
+      return missing.length > 0 ? [...prev, ...missing] : prev;
+    });
+  }, []);
+
   const handleGoToPage = useCallback(
     (targetPage: number) => {
       const clamped = Math.max(1, Math.min(totalPages, targetPage));
       setCurrentPage(clamped);
-      setVisitedPages((prev) => (prev.includes(clamped) ? prev : [...prev, clamped]));
+      const nextDisplayed = getDisplayedPages(clamped, totalPages, viewMode, spreadOffset);
+      markPagesVisited(nextDisplayed);
     },
-    [totalPages]
+    [totalPages, viewMode, spreadOffset, markPagesVisited]
   );
+
+  const handlePrevPage = useCallback(() => {
+    const firstDisplayed = displayedPages[0] ?? currentPage;
+    handleGoToPage(firstDisplayed - 1);
+  }, [displayedPages, currentPage, handleGoToPage]);
+
+  const handleNextPage = useCallback(() => {
+    const lastDisplayed = displayedPages[displayedPages.length - 1] ?? currentPage;
+    handleGoToPage(lastDisplayed + 1);
+  }, [displayedPages, currentPage, handleGoToPage]);
+
+  const handleChangeViewMode = useCallback(
+    (mode: PdfViewMode) => {
+      setViewMode(mode);
+      const nextDisplayed = getDisplayedPages(currentPage, totalPages, mode, spreadOffset);
+      markPagesVisited(nextDisplayed);
+    },
+    [currentPage, totalPages, spreadOffset, markPagesVisited]
+  );
+
+  const handleToggleSpreadOffset = useCallback(() => {
+    setSpreadOffset((prev) => {
+      const next: SpreadOffset = prev === 0 ? 1 : 0;
+      const nextDisplayed = getDisplayedPages(currentPage, totalPages, viewMode, next);
+      markPagesVisited(nextDisplayed);
+      return next;
+    });
+  }, [currentPage, totalPages, viewMode, markPagesVisited]);
 
   const handleDocumentLoad = useCallback((numPages: number) => {
     setTotalPages(numPages);
@@ -368,10 +417,14 @@ export default function HomePage() {
                 pdfName={pdfName}
                 currentPage={currentPage}
                 totalPages={totalPages}
+                viewMode={viewMode}
+                spreadOffset={spreadOffset}
                 highlights={highlights}
                 onDocumentLoad={handleDocumentLoad}
-                onPrevPage={() => handleGoToPage(currentPage - 1)}
-                onNextPage={() => handleGoToPage(currentPage + 1)}
+                onChangeViewMode={handleChangeViewMode}
+                onToggleSpreadOffset={handleToggleSpreadOffset}
+                onPrevPage={handlePrevPage}
+                onNextPage={handleNextPage}
                 onSelectionStateChange={(selecting) => setIsSelectingText(selecting)}
                 onSelectText={({ text, pageNumber, rect }) => {
                   setSelectedText(text);
@@ -396,19 +449,21 @@ export default function HomePage() {
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => handleGoToPage(currentPage - 1)}
-                    disabled={currentPage <= 1}
+                    onClick={handlePrevPage}
+                    disabled={(displayedPages[0] ?? currentPage) <= 1}
                     className="min-h-9 rounded border border-slate-200 px-3 py-1.5 hover:bg-slate-50 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:py-1"
                   >
                     前へ
                   </button>
                   <span className="min-w-16 text-center font-medium text-slate-700">
-                    {currentPage} / {totalPages}
+                    {displayedPages.length === 2
+                      ? `${displayedPages[0]}–${displayedPages[1]} / ${totalPages}`
+                      : `${displayedPages[0] ?? currentPage} / ${totalPages}`}
                   </span>
                   <button
                     type="button"
-                    onClick={() => handleGoToPage(currentPage + 1)}
-                    disabled={currentPage >= totalPages}
+                    onClick={handleNextPage}
+                    disabled={(displayedPages[displayedPages.length - 1] ?? currentPage) >= totalPages}
                     className="min-h-9 rounded border border-slate-200 px-3 py-1.5 hover:bg-slate-50 disabled:opacity-40 sm:min-h-0 sm:px-2.5 sm:py-1"
                   >
                     次へ
