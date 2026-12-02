@@ -1,21 +1,25 @@
 'use client';
 
 import React, { useState } from 'react';
-import { QuizQuestion } from '@/types/study';
-import { CheckCircle2, RotateCcw, Sparkles, XCircle } from 'lucide-react';
+import { QuizAttempt, QuizQuestion } from '@/types/study';
+import { CheckCircle2, History, RotateCcw, Sparkles, XCircle } from 'lucide-react';
 
 type QuizPanelProps = {
   quizList: QuizQuestion[];
+  quizHistory: QuizAttempt[];
   isLoading: boolean;
   noticeMessage?: string;
   onGenerateQuiz: () => void;
+  onRecordAttempt: (attempt: QuizAttempt) => void;
 };
 
 export const QuizPanel: React.FC<QuizPanelProps> = ({
   quizList,
+  quizHistory,
   isLoading,
   noticeMessage = '',
   onGenerateQuiz,
+  onRecordAttempt,
 }) => {
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
 
@@ -24,11 +28,24 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
     (q) => selectedAnswers[q.id] === q.answerIndex
   ).length;
 
-  const handleSelectChoice = (questionId: string, choiceIndex: number) => {
+  const handleSelectChoice = (question: QuizQuestion, choiceIndex: number) => {
+    const alreadyAnswered = selectedAnswers[question.id] !== undefined;
     setSelectedAnswers((prev) => ({
       ...prev,
-      [questionId]: choiceIndex,
+      [question.id]: choiceIndex,
     }));
+    if (!alreadyAnswered) {
+      onRecordAttempt({
+        id: crypto.randomUUID(),
+        questionId: question.id,
+        chapterLabel: question.chapterLabel,
+        question: question.question,
+        selectedIndex: choiceIndex,
+        answerIndex: question.answerIndex,
+        isCorrect: choiceIndex === question.answerIndex,
+        answeredAt: new Date().toISOString(),
+      });
+    }
   };
 
   const handleResetAnswers = () => {
@@ -144,7 +161,7 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
                     <button
                       key={cIdx}
                       type="button"
-                      onClick={() => handleSelectChoice(q.id, cIdx)}
+                      onClick={() => handleSelectChoice(q, cIdx)}
                       className={`flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition sm:min-h-0 ${buttonStyle}`}
                     >
                       <span>
@@ -170,6 +187,41 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
             </div>
           );
         })
+      )}
+
+      {/* 演習履歴（Firestore同期対象） */}
+      {quizHistory.length > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+          <p className="flex items-center gap-1.5 font-bold text-slate-700">
+            <History className="h-3.5 w-3.5 text-indigo-600" />
+            最近の演習履歴（{quizHistory.length}件・正答率{' '}
+            {Math.round(
+              (quizHistory.filter((h) => h.isCorrect).length / quizHistory.length) * 100
+            )}
+            %）
+          </p>
+          <div className="mt-2 max-h-40 space-y-1.5 overflow-y-auto">
+            {quizHistory.slice(0, 10).map((item) => (
+              <div
+                key={item.id}
+                className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+              >
+                <span className="min-w-0 flex-1 truncate text-slate-700" title={item.question}>
+                  [{item.chapterLabel}] {item.question}
+                </span>
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    item.isCorrect
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-rose-100 text-rose-800'
+                  }`}
+                >
+                  {item.isCorrect ? '正解' : '不正解'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

@@ -26,3 +26,14 @@ export type QuizQuestion = {
     answerIndex: number;
     explanation: string;
 };
+
+export type QuizAttempt = {
+    id: string;
+    questionId: string;
+    chapterLabel: string;
+    question: string;
+    selectedIndex: number;
+    answerIndex: number;
+    isCorrect: boolean;
+    answeredAt: string;
+};

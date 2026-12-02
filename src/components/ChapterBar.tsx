@@ -2,7 +2,9 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
-import { Settings2, Check, X, RotateCcw, ChevronDown } from 'lucide-react';
+import { Settings2, Check, X, RotateCcw, ChevronDown, Cloud, LogIn, LogOut } from 'lucide-react';
+
+export type SyncStatus = 'local' | 'syncing' | 'synced' | 'error';
 
 type Props = {
   currentPage: number;
@@ -13,6 +15,12 @@ type Props = {
   onSaveChapters: (chapters: ChapterItem[]) => Promise<void>;
   isSavingChapters?: boolean;
   chapterSaveStatus?: string;
+  userEmail?: string | null;
+  syncStatus?: SyncStatus;
+  syncErrorMessage?: string;
+  isFirebaseEnabled?: boolean;
+  onSignIn?: () => void;
+  onSignOut?: () => void;
 };
 
 export const ChapterBar: React.FC<Props> = ({
@@ -24,6 +32,12 @@ export const ChapterBar: React.FC<Props> = ({
   onSaveChapters,
   isSavingChapters = false,
   chapterSaveStatus = '',
+  userEmail = null,
+  syncStatus = 'local',
+  syncErrorMessage = '',
+  isFirebaseEnabled = false,
+  onSignIn,
+  onSignOut,
 }) => {
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [isVisible, setIsVisible] = useState<boolean>(false);
@@ -181,8 +195,55 @@ export const ChapterBar: React.FC<Props> = ({
               <Settings2 className="h-3.5 w-3.5" />
               章ページ編集
             </button>
+
+            {isFirebaseEnabled && (
+              userEmail ? (
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
+                      syncStatus === 'error'
+                        ? 'bg-rose-50 text-rose-700'
+                        : syncStatus === 'syncing'
+                          ? 'bg-blue-50 text-blue-700'
+                          : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                    title={syncErrorMessage || userEmail}
+                  >
+                    <Cloud className="h-3 w-3" />
+                    {syncStatus === 'error'
+                      ? '同期エラー'
+                      : syncStatus === 'syncing'
+                        ? '同期中...'
+                        : '同期済み'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 sm:min-h-0"
+                    title={`${userEmail} からログアウト`}
+                  >
+                    <LogOut className="h-3 w-3" />
+                    ログアウト
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-700 sm:min-h-0"
+                  title="GoogleアカウントでPC・iPhone間の学習データを同期"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  Googleで同期
+                </button>
+              )
+            )}
           </div>
         </div>
+
+        {syncErrorMessage && (
+          <p className="text-[11px] font-medium text-rose-600">{syncErrorMessage}</p>
+        )}
 
         {chapterSaveStatus && !isEditing && (
           <p className="text-[11px] font-medium text-emerald-700">{chapterSaveStatus}</p>

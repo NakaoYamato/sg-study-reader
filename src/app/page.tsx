@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChapterBar } from '@/components/ChapterBar';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { ChapterBar, SyncStatus } from '@/components/ChapterBar';
 import { HighlightDetailPopover, HighlightPopup } from '@/components/HighlightPopup';
 import {
   getDisplayedPages,
@@ -12,9 +13,14 @@ import {
 } from '@/components/PdfViewer';
 import { QuizPanel } from '@/components/QuizPanel';
 import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
+import { auth, isFirebaseConfigured } from '@/lib/firebase';
 import {
   loadChaptersFromFirestore,
   saveChaptersToFirestore,
+  saveStudyStateToFirestore,
+  signInWithGoogle,
+  signOutUser,
+  subscribeStudyStateFromFirestore,
 } from '@/lib/firebaseStudyRepo';
 import {
   clearPdfFile,
@@ -25,10 +31,8 @@ import {
   savePdfFile,
   saveStudyState,
 } from '@/lib/storage';
-import { MarkerColor, QuizQuestion, StudyHighlight } from '@/types/study';
+import { MarkerColor, QuizAttempt, QuizQuestion, StudyHighlight } from '@/types/study';
 import { Sparkles, BookOpenCheck, HelpCircle, Trash2, ArrowUpRight } from 'lucide-react';
-
-const FIREBASE_USER_ID = 'default-user';
 
 function getBookId(pdfName: string): string {
   return (pdfName || 'sg-default').replace(/[/\\]/g, '_');
@@ -68,8 +72,29 @@ export default function HomePage() {
   const [aiExplanation, setAiExplanation] = useState<string>('');
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
   const [quizList, setQuizList] = useState<QuizQuestion[]>([]);
+  const [quizHistory, setQuizHistory] = useState<QuizAttempt[]>([]);
   const [quizNotice, setQuizNotice] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'reader' | 'quiz'>('reader');
+
+  // Firebase認証・Firestore同期状態
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('local');
+  const [syncErrorMessage, setSyncErrorMessage] = useState<string>('');
+  const isApplyingRemoteRef = useRef<boolean>(false);
+  const lastSyncedTimestampRef = useRef<string>('');
+
+  // Firebase Auth 状態の監視
+  useEffect(() => {
+    if (!auth || !isFirebaseConfigured) return;
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      if (!user) {
+        setSyncStatus('local');
+        setSyncErrorMessage('');
+      }
+    });
+    return () => unsubscribe();
+  }, []);
 
   // 起動時にローカル保存データ（進捗・マーカー＆IndexedDBのPDF）を復元
   useEffect(() => {
@@ -84,6 +109,7 @@ export default function HomePage() {
           setTotalPages(savedState.totalPages);
           setVisitedPages(savedState.visitedPages);
           setHighlights(savedState.highlights);
+          setQuizHistory(savedState.quizHistory ?? []);
           setPdfName(savedState.pdfName);
         }
 
@@ -104,7 +130,7 @@ export default function HomePage() {
     };
   }, []);
 
-  // 進捗とマーカーを保存（復元完了後のみ実行）
+  // 進捗・マーカー・演習履歴をローカル保存（復元完了後のみ実行）
   useEffect(() => {
     if (!isHydrated) return;
     void saveStudyState({
@@ -113,10 +139,132 @@ export default function HomePage() {
       currentPage,
       visitedPages,
       highlights,
+      quizHistory,
     });
-  }, [isHydrated, pdfName, totalPages, currentPage, visitedPages, highlights]);
+  }, [isHydrated, pdfName, totalPages, currentPage, visitedPages, highlights, quizHistory]);
 
-  // 各章の先頭ページ設定をFirebase（未設定・オフライン時はローカル）から復元
+  // ログイン済み時：Firestoreとのリアルタイム双方向同期（PC / iPhone）
+  useEffect(() => {
+    if (!isHydrated || !authUser) return;
+    const bookId = getBookId(pdfName);
+
+    const unsubscribe = subscribeStudyStateFromFirestore(
+      authUser.uid,
+      bookId,
+      (remote) => {
+        if (!remote) {
+          // Firestoreにまだデータがない場合は現在のローカル状態を初回保存
+          const now = new Date().toISOString();
+          lastSyncedTimestampRef.current = now;
+          setSyncStatus('syncing');
+          void saveStudyStateToFirestore(authUser.uid, bookId, {
+            pdfName,
+            progress: { currentPage, totalPages, visitedPages },
+            highlights,
+            quizHistory,
+            chapters,
+            updatedAt: now,
+          })
+            .then(() => {
+              setSyncStatus('synced');
+              setSyncErrorMessage('');
+            })
+            .catch((err) => {
+              setSyncStatus('error');
+              setSyncErrorMessage(err instanceof Error ? err.message : 'Firestore同期エラー');
+            });
+          return;
+        }
+
+        if (remote.updatedAt && remote.updatedAt === lastSyncedTimestampRef.current) {
+          setSyncStatus('synced');
+          return;
+        }
+
+        isApplyingRemoteRef.current = true;
+        lastSyncedTimestampRef.current = remote.updatedAt ?? '';
+
+        if (remote.progress) {
+          if (typeof remote.progress.currentPage === 'number') {
+            setCurrentPage(remote.progress.currentPage);
+          }
+          if (Array.isArray(remote.progress.visitedPages)) {
+            setVisitedPages((prev) =>
+              Array.from(new Set([...prev, ...remote.progress.visitedPages]))
+            );
+          }
+        }
+        if (Array.isArray(remote.highlights)) {
+          setHighlights(remote.highlights);
+        }
+        if (Array.isArray(remote.quizHistory)) {
+          setQuizHistory(remote.quizHistory);
+        }
+        if (Array.isArray(remote.chapters) && remote.chapters.length > 0) {
+          setChapters(remote.chapters);
+          saveLocalChapters(bookId, remote.chapters);
+        }
+
+        setSyncStatus('synced');
+        setSyncErrorMessage('');
+        window.setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 50);
+      },
+      (err) => {
+        setSyncStatus('error');
+        setSyncErrorMessage(err.message || 'Firestoreの読み込みに失敗しました。');
+      }
+    );
+
+    return () => {
+      unsubscribe?.();
+    };
+    // bookId(pdfName)またはauthUserが変わったときに購読を張り直す
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHydrated, authUser, pdfName]);
+
+  // 進捗・マーカー・演習履歴・章設定の変更をデバウンスしてFirestoreへ保存
+  useEffect(() => {
+    if (!isHydrated || !authUser || isApplyingRemoteRef.current) return;
+    const bookId = getBookId(pdfName);
+
+    setSyncStatus('syncing');
+    const timerId = window.setTimeout(() => {
+      const now = new Date().toISOString();
+      lastSyncedTimestampRef.current = now;
+      void saveStudyStateToFirestore(authUser.uid, bookId, {
+        pdfName,
+        progress: { currentPage, totalPages, visitedPages },
+        highlights,
+        quizHistory,
+        chapters,
+        updatedAt: now,
+      })
+        .then(() => {
+          setSyncStatus('synced');
+          setSyncErrorMessage('');
+        })
+        .catch((err) => {
+          setSyncStatus('error');
+          setSyncErrorMessage(err instanceof Error ? err.message : 'Firestoreへの保存に失敗しました。');
+        });
+    }, 500);
+
+    return () => window.clearTimeout(timerId);
+  }, [
+    isHydrated,
+    authUser,
+    pdfName,
+    totalPages,
+    currentPage,
+    visitedPages,
+    highlights,
+    quizHistory,
+    chapters,
+  ]);
+
+  // 各章の先頭ページ設定をFirebase（未ログイン・未設定時はローカル）から復元
   useEffect(() => {
     if (!isHydrated) return;
     let active = true;
@@ -130,8 +278,9 @@ export default function HomePage() {
         setChapters(SG_CHAPTERS);
       }
 
+      if (!authUser) return;
       try {
-        const remoteChapters = await loadChaptersFromFirestore(FIREBASE_USER_ID, bookId);
+        const remoteChapters = await loadChaptersFromFirestore(authUser.uid, bookId);
         if (active && remoteChapters) {
           setChapters(remoteChapters);
           saveLocalChapters(bookId, remoteChapters);
@@ -145,7 +294,7 @@ export default function HomePage() {
     return () => {
       active = false;
     };
-  }, [isHydrated, pdfName]);
+  }, [isHydrated, pdfName, authUser]);
 
   const handleSaveChapters = async (nextChapters: ChapterItem[]) => {
     const bookId = getBookId(pdfName);
@@ -154,9 +303,15 @@ export default function HomePage() {
     setChapters(nextChapters);
     saveLocalChapters(bookId, nextChapters);
 
+    if (!authUser) {
+      setChapterSaveStatus('ローカルに保存しました（同期するにはGoogleログインしてください）。');
+      setIsSavingChapters(false);
+      return;
+    }
+
     try {
       const savedToFirebase = await saveChaptersToFirestore(
-        FIREBASE_USER_ID,
+        authUser.uid,
         bookId,
         nextChapters
       );
@@ -171,6 +326,24 @@ export default function HomePage() {
       setIsSavingChapters(false);
     }
   };
+
+  const handleSignIn = async () => {
+    try {
+      setSyncErrorMessage('');
+      await signInWithGoogle();
+    } catch (err) {
+      setSyncStatus('error');
+      setSyncErrorMessage(err instanceof Error ? err.message : 'ログインに失敗しました。');
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+  };
+
+  const handleRecordQuizAttempt = useCallback((attempt: QuizAttempt) => {
+    setQuizHistory((prev) => [attempt, ...prev].slice(0, 100));
+  }, []);
 
   const displayedPages = useMemo(
     () => getDisplayedPages(currentPage, totalPages, viewMode, spreadOffset),
@@ -405,6 +578,12 @@ export default function HomePage() {
         onSaveChapters={handleSaveChapters}
         isSavingChapters={isSavingChapters}
         chapterSaveStatus={chapterSaveStatus}
+        userEmail={authUser?.email ?? null}
+        syncStatus={syncStatus}
+        syncErrorMessage={syncErrorMessage}
+        isFirebaseEnabled={isFirebaseConfigured}
+        onSignIn={() => void handleSignIn()}
+        onSignOut={() => void handleSignOut()}
       />
 
       <main className="mx-auto grid max-w-6xl grid-cols-1 gap-3 px-2 py-2 sm:px-3 lg:grid-cols-12">
@@ -526,9 +705,11 @@ export default function HomePage() {
             <>
               <QuizPanel
                 quizList={quizList}
+                quizHistory={quizHistory}
                 isLoading={isAiLoading}
                 noticeMessage={quizNotice}
                 onGenerateQuiz={() => void handleGenerateSampleQuiz()}
+                onRecordAttempt={handleRecordQuizAttempt}
               />
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">

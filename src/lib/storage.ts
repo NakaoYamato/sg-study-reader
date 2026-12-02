@@ -1,4 +1,4 @@
-import { StudyHighlight } from '@/types/study';
+import { QuizAttempt, StudyHighlight } from '@/types/study';
 import { ChapterItem } from '@/data/sgChapters';
 
 export type StudyStateSnapshot = {
@@ -7,6 +7,7 @@ export type StudyStateSnapshot = {
   currentPage: number;
   visitedPages: number[];
   highlights: StudyHighlight[];
+  quizHistory?: QuizAttempt[];
 };
 
 export type StoredPdfRecord = {
@@ -157,6 +158,7 @@ export async function loadStudyState(): Promise<StudyStateSnapshot | null> {
       currentPage: typeof parsed.currentPage === 'number' && parsed.currentPage >= 1 ? parsed.currentPage : 1,
       visitedPages: Array.isArray(parsed.visitedPages) ? parsed.visitedPages : [1],
       highlights: Array.isArray(parsed.highlights) ? parsed.highlights : [],
+      quizHistory: Array.isArray(parsed.quizHistory) ? parsed.quizHistory : [],
     };
   } catch {
     return null;
