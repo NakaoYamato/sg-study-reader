@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
@@ -330,11 +330,14 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         await renderTask.promise;
         if (cancelled) return;
 
-        // テキストレイヤーを再構築
+        // テキストレイヤーを再構築（pdf_viewer.css が参照する全スケール変数を設定）
         textLayerContainer.innerHTML = '';
         textLayerContainer.style.setProperty('--scale-factor', String(scale));
-        textLayerContainer.style.width = `${Math.floor(viewport.width)}px`;
-        textLayerContainer.style.height = `${Math.floor(viewport.height)}px`;
+        textLayerContainer.style.setProperty('--user-unit', '1');
+        textLayerContainer.style.setProperty('--total-scale-factor', String(scale));
+        textLayerContainer.style.setProperty('--scale-round-x', '1px');
+        textLayerContainer.style.setProperty('--scale-round-y', '1px');
+        pdfjsLib.setLayerDimensions(textLayerContainer, viewport);
 
         textLayer = new pdfjsLib.TextLayer({
           textContentSource: page.streamTextContent(),
@@ -388,7 +391,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     setHighlightOverlays(nextOverlays);
   }, [activePdfDoc, pageHighlights, textLayerVersion]);
 
-  const captureSelection = () => {
+  const captureSelection = useCallback(() => {
     const callback = onSelectTextRef.current;
     const layer = textLayerRef.current;
     if (!callback || !layer) return;
@@ -414,25 +417,43 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
       pageNumber: currentPageRef.current,
       rect: toAnchorRect(domRect),
     });
-  };
+  }, []);
+
+  const selectionTimerRef = useRef<number | undefined>(undefined);
 
   const handleSelectionStart = () => {
+    if (selectionTimerRef.current !== undefined) {
+      window.clearTimeout(selectionTimerRef.current);
+      selectionTimerRef.current = undefined;
+    }
     isSelectingRef.current = true;
     onSelectionStateChangeRef.current?.(true);
   };
 
-  const handleSelectionEnd = (delayMs: number) => {
-    window.setTimeout(() => {
-      isSelectingRef.current = false;
-      onSelectionStateChangeRef.current?.(false);
-      captureSelection();
-    }, delayMs);
-  };
+  const finishSelection = useCallback(
+    (delayMs: number) => {
+      if (selectionTimerRef.current !== undefined) {
+        window.clearTimeout(selectionTimerRef.current);
+      }
+      selectionTimerRef.current = window.setTimeout(() => {
+        selectionTimerRef.current = undefined;
+        isSelectingRef.current = false;
+        onSelectionStateChangeRef.current?.(false);
+        captureSelection();
+      }, delayMs);
+    },
+    [captureSelection]
+  );
 
-  // iPhone Safariの選択ハンドル調整やPCドラッグ選択を確実に拾う（選択中は非表示、完了後に表示）
+  // window上のpointerup/touchendとiPhoneのselectionchangeを監視し、選択完了後すぐポップアップを表示する
   useEffect(() => {
     if (!pdfData) return;
-    let timerId: number | undefined;
+
+    const handleGlobalPointerUp = (e: PointerEvent) => {
+      if (!isSelectingRef.current) return;
+      const delay = e.pointerType === 'touch' ? 90 : 15;
+      finishSelection(delay);
+    };
 
     const handleSelectionChange = () => {
       const layer = textLayerRef.current;
@@ -446,28 +467,34 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         (focusNode && layer.contains(focusNode));
       if (!isInsideLayer) return;
 
-      // 選択操作が変化している最中はポップアップを隠す
+      // ドラッグ中はpointerupで確定させるため、ここでは何もしない
+      if (isSelectingRef.current) return;
+
+      // スマホの選択ハンドル調整など、pointerdownを経由しない選択変更の確定を待つ
       onSelectionStateChangeRef.current?.(true);
-
-      if (timerId !== undefined) {
-        window.clearTimeout(timerId);
+      if (selectionTimerRef.current !== undefined) {
+        window.clearTimeout(selectionTimerRef.current);
       }
-      timerId = window.setTimeout(() => {
-        if (!isSelectingRef.current) {
-          onSelectionStateChangeRef.current?.(false);
-          captureSelection();
-        }
-      }, 240);
+      selectionTimerRef.current = window.setTimeout(() => {
+        selectionTimerRef.current = undefined;
+        onSelectionStateChangeRef.current?.(false);
+        captureSelection();
+      }, 180);
     };
 
+    window.addEventListener('pointerup', handleGlobalPointerUp);
+    window.addEventListener('pointercancel', handleGlobalPointerUp);
     document.addEventListener('selectionchange', handleSelectionChange);
+
     return () => {
+      window.removeEventListener('pointerup', handleGlobalPointerUp);
+      window.removeEventListener('pointercancel', handleGlobalPointerUp);
       document.removeEventListener('selectionchange', handleSelectionChange);
-      if (timerId !== undefined) {
-        window.clearTimeout(timerId);
+      if (selectionTimerRef.current !== undefined) {
+        window.clearTimeout(selectionTimerRef.current);
       }
     };
-  }, [pdfData]);
+  }, [pdfData, captureSelection, finishSelection]);
 
   if (!pdfData) {
     return (
@@ -536,9 +563,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
                 ref={pageWrapperRef}
                 className="relative bg-white shadow-sm"
                 onMouseDown={handleSelectionStart}
-                onMouseUp={() => handleSelectionEnd(20)}
+                onMouseUp={() => finishSelection(15)}
                 onTouchStart={handleSelectionStart}
-                onTouchEnd={() => handleSelectionEnd(100)}
+                onTouchEnd={() => finishSelection(90)}
               >
                 <canvas ref={canvasRef} className="block" />
                 <div
