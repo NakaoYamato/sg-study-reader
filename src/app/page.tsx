@@ -407,9 +407,9 @@ export default function HomePage() {
         chapterSaveStatus={chapterSaveStatus}
       />
 
-      <main className="mx-auto grid max-w-6xl grid-cols-1 gap-4 px-3 pb-4 pt-7 lg:grid-cols-12">
+      <main className="mx-auto grid max-w-6xl grid-cols-1 gap-3 px-2 py-2 sm:px-3 lg:grid-cols-12">
         {/* 左〜中央：PDFビューア＆モード切替エリア */}
-        <section className="flex min-w-0 flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4 lg:col-span-7">
+        <section className="flex min-w-0 flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:p-3 lg:col-span-7">
           {activeTab === 'reader' ? (
             <>
               <PdfViewer

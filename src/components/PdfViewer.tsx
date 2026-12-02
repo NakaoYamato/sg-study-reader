@@ -717,7 +717,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
         <div
           ref={containerRef}
-          className="relative min-h-[320px] min-w-0 flex-1 overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-2"
+          className="relative min-h-[260px] min-w-0 flex-1 overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-1 sm:p-1.5"
         >
           {(isLoadingDoc || isRenderingAnyPage) && (
             <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">

@@ -30,6 +30,8 @@ export const ChapterBar: React.FC<Props> = ({
   const [draftChapters, setDraftChapters] = useState<ChapterItem[]>(chapters);
   const headerRef = useRef<HTMLElement | null>(null);
   const lastScrollYRef = useRef<number>(0);
+  const lastDocHeightRef = useRef<number>(0);
+  const suppressScrollUntilRef = useRef<number>(0);
 
   const progressPercent =
     totalPages > 0 ? Math.min(100, Math.round((visitedPages.length / totalPages) * 100)) : 0;
@@ -37,9 +39,10 @@ export const ChapterBar: React.FC<Props> = ({
   // カーソル上部移動・上スクロール・外側タップでの表示/非表示制御
   useEffect(() => {
     lastScrollYRef.current = window.scrollY;
+    lastDocHeightRef.current = document.documentElement.scrollHeight;
 
     const handleMouseMove = (e: MouseEvent) => {
-      if (e.clientY <= 36) {
+      if (e.clientY <= 28) {
         setIsVisible(true);
       } else if (
         !isEditing &&
@@ -53,8 +56,23 @@ export const ChapterBar: React.FC<Props> = ({
 
     const handleScroll = () => {
       const currentY = window.scrollY;
+      const docHeight = document.documentElement.scrollHeight;
+
+      // ページ切替等によるコンテンツ高さ変化で生じたscrollY変動は無視する
+      if (docHeight !== lastDocHeightRef.current) {
+        lastDocHeightRef.current = docHeight;
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      // ボタン押下直後のレイアウト変化によるスクロール補正を無視する
+      if (Date.now() < suppressScrollUntilRef.current) {
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
       const delta = currentY - lastScrollYRef.current;
-      if (delta < -6) {
+      if (delta < -20) {
         setIsVisible(true);
       } else if (delta > 12 && !isEditing) {
         setIsVisible(false);
@@ -65,6 +83,7 @@ export const ChapterBar: React.FC<Props> = ({
     const handlePointerDownOutside = (e: PointerEvent) => {
       if (isEditing) return;
       if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        suppressScrollUntilRef.current = Date.now() + 450;
         setIsVisible(false);
       }
     };
@@ -110,12 +129,12 @@ export const ChapterBar: React.FC<Props> = ({
       {!showBar && (
         <div
           onMouseEnter={() => setIsVisible(true)}
-          className="fixed inset-x-0 top-0 z-30 flex justify-center pt-1"
+          className="fixed inset-x-0 top-0 z-30 flex justify-center pt-0.5"
         >
           <button
             type="button"
             onClick={() => setIsVisible(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/90 px-3 py-1 text-[11px] font-medium text-slate-600 shadow-sm backdrop-blur transition hover:bg-white"
+            className="inline-flex items-center gap-1 rounded-b-lg border border-t-0 border-slate-200/90 bg-white/85 px-2.5 py-0.5 text-[10px] font-medium text-slate-600 shadow-sm backdrop-blur transition hover:bg-white"
             aria-label="読了進捗と章ジャンプを表示"
           >
             <ChevronDown className="h-3 w-3 text-slate-400" />
