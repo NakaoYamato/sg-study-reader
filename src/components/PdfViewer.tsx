@@ -784,7 +784,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           type="button"
           onClick={onPrevPage}
           disabled={!canGoPrev}
-          className="flex w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9"
+          className={`${
+            isFullscreen ? 'hidden sm:flex' : 'flex'
+          } w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9`}
           aria-label="前のページへ"
           title="前のページへ"
         >
@@ -840,7 +842,9 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           type="button"
           onClick={onNextPage}
           disabled={!canGoNext}
-          className="flex w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9"
+          className={`${
+            isFullscreen ? 'hidden sm:flex' : 'flex'
+          } w-7 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-35 sm:w-9`}
           aria-label="次のページへ"
           title="次のページへ"
         >
