@@ -2,7 +2,18 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ChapterItem, SG_CHAPTERS } from '@/data/sgChapters';
-import { Settings2, Check, X, RotateCcw, ChevronDown, Cloud, LogIn, LogOut } from 'lucide-react';
+import {
+  Settings2,
+  Check,
+  X,
+  RotateCcw,
+  ChevronDown,
+  Cloud,
+  LogIn,
+  LogOut,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 
 export type SyncStatus = 'local' | 'syncing' | 'synced' | 'error';
 
@@ -128,8 +139,39 @@ export const ChapterBar: React.FC<Props> = ({
     );
   };
 
+  const handleFieldChange = (id: string, field: 'label' | 'title', value: string) => {
+    setDraftChapters((prev) =>
+      prev.map((ch) => (ch.id === id ? { ...ch, [field]: value } : ch))
+    );
+  };
+
+  const handleAddChapter = () => {
+    const nextNum = draftChapters.length + 1;
+    const defaultPage = Math.max(1, Math.min(Math.max(1, totalPages), currentPage));
+    setDraftChapters((prev) => [
+      ...prev,
+      {
+        id: `ch-${Date.now()}-${nextNum}`,
+        label: `第${nextNum}章`,
+        title: '新しい章',
+        startPage: defaultPage,
+      },
+    ]);
+  };
+
+  const handleDeleteChapter = (id: string) => {
+    setDraftChapters((prev) => prev.filter((ch) => ch.id !== id));
+  };
+
   const handleSave = async () => {
-    await onSaveChapters(draftChapters);
+    const cleaned = draftChapters
+      .map((ch, idx) => ({
+        ...ch,
+        label: ch.label.trim() || `章${idx + 1}`,
+        title: ch.title.trim(),
+      }))
+      .sort((a, b) => a.startPage - b.startPage);
+    await onSaveChapters(cleaned);
     setIsEditing(false);
   };
 
@@ -272,46 +314,84 @@ export const ChapterBar: React.FC<Props> = ({
           })}
         </nav>
 
-        {/* 章の先頭ページ編集パネル */}
+        {/* 章の追加・編集・削除パネル */}
         {isEditing && (
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 shadow-inner">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold text-slate-800">
-                各章の先頭ページを編集（Firebaseに保存）
+                各章のジャンプ先を追加・編集・削除（Firebaseに保存）
               </p>
-              <button
-                type="button"
-                onClick={handleResetDefaults}
-                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 sm:min-h-0"
-              >
-                <RotateCcw className="h-3 w-3" />
-                初期値に戻す
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAddChapter}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 sm:min-h-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  章を追加
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetDefaults}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 sm:min-h-0"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  初期値に戻す
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {draftChapters.map((ch) => (
-                <label
-                  key={ch.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  <span className="min-w-0 truncate font-medium text-slate-700" title={ch.title}>
-                    {ch.label} {ch.title}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
+            <div className="max-h-60 space-y-2 overflow-y-auto pr-0.5">
+              {draftChapters.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-center text-xs text-slate-500">
+                  章がありません。「章を追加」から作成できます。
+                </p>
+              ) : (
+                draftChapters.map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white p-2 text-xs"
+                  >
                     <input
-                      type="number"
-                      min={1}
-                      max={Math.max(1, totalPages)}
-                      value={ch.startPage}
-                      onChange={(e) => handleStartPageChange(ch.id, e.target.value)}
-                      className="w-16 rounded border border-slate-300 px-2 py-1 text-right text-base font-medium text-slate-900 sm:text-xs"
-                      aria-label={`${ch.label}の先頭ページ`}
+                      type="text"
+                      value={ch.label}
+                      onChange={(e) => handleFieldChange(ch.id, 'label', e.target.value)}
+                      placeholder="章名（例: 第1章）"
+                      className="w-24 rounded border border-slate-300 px-2 py-1 text-base font-medium text-slate-900 sm:text-xs"
+                      aria-label="章ラベル"
                     />
-                    <span className="text-[11px] text-slate-500">p</span>
+                    <input
+                      type="text"
+                      value={ch.title}
+                      onChange={(e) => handleFieldChange(ch.id, 'title', e.target.value)}
+                      placeholder="タイトル（任意）"
+                      className="min-w-28 flex-1 rounded border border-slate-300 px-2 py-1 text-base text-slate-700 sm:text-xs"
+                      aria-label="章タイトル"
+                    />
+                    <div className="flex shrink-0 items-center gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        max={Math.max(1, totalPages)}
+                        value={ch.startPage}
+                        onChange={(e) => handleStartPageChange(ch.id, e.target.value)}
+                        className="w-16 rounded border border-slate-300 px-2 py-1 text-right text-base font-medium text-slate-900 sm:text-xs"
+                        aria-label={`${ch.label}の先頭ページ`}
+                      />
+                      <span className="text-[11px] text-slate-500">p</span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteChapter(ch.id)}
+                        className="ml-1 inline-flex min-h-8 min-w-8 items-center justify-center rounded border border-slate-200 text-slate-500 hover:bg-rose-50 hover:text-rose-700 sm:min-h-0 sm:min-w-0 sm:p-1"
+                        title={`${ch.label}を削除`}
+                        aria-label={`${ch.label}を削除`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </label>
-              ))}
+                ))
+              )}
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-end gap-2">

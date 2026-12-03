@@ -32,7 +32,16 @@ import {
   saveStudyState,
 } from '@/lib/storage';
 import { MarkerColor, QuizAttempt, QuizQuestion, StudyHighlight } from '@/types/study';
-import { Sparkles, BookOpenCheck, HelpCircle, Trash2, ArrowUpRight } from 'lucide-react';
+import {
+  Sparkles,
+  BookOpenCheck,
+  HelpCircle,
+  Trash2,
+  ArrowUpRight,
+  Pencil,
+  Check,
+  X,
+} from 'lucide-react';
 
 function getBookId(pdfName: string): string {
   return (pdfName || 'sg-default').replace(/[/\\]/g, '_');
@@ -63,6 +72,20 @@ export default function HomePage() {
   const [urlInput, setUrlInput] = useState<string>('');
   const [highlights, setHighlights] = useState<StudyHighlight[]>([]);
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
+  const [editingHighlightId, setEditingHighlightId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    selectedText: string;
+    pageNumber: number;
+    color: MarkerColor;
+    memo: string;
+    referenceUrl: string;
+  }>({
+    selectedText: '',
+    pageNumber: 1,
+    color: 'yellow',
+    memo: '',
+    referenceUrl: '',
+  });
   const [detailPopover, setDetailPopover] = useState<{
     highlight: StudyHighlight;
     rect: SelectionAnchorRect;
@@ -471,6 +494,40 @@ export default function HomePage() {
   const handleDeleteHighlight = (id: string) => {
     setHighlights((prev) => prev.filter((item) => item.id !== id));
     setActiveHighlightId((prev) => (prev === id ? null : prev));
+    if (editingHighlightId === id) {
+      setEditingHighlightId(null);
+    }
+  };
+
+  const handleStartEditHighlight = (item: StudyHighlight) => {
+    setActiveHighlightId(item.id);
+    setEditingHighlightId(item.id);
+    setEditDraft({
+      selectedText: item.selectedText,
+      pageNumber: item.pageNumber,
+      color: item.color,
+      memo: item.memo,
+      referenceUrl: item.referenceUrl ?? '',
+    });
+  };
+
+  const handleSaveEditHighlight = (id: string) => {
+    const safePage = Math.max(1, Math.min(totalPages, editDraft.pageNumber || 1));
+    setHighlights((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              selectedText: editDraft.selectedText.trim() || item.selectedText,
+              pageNumber: safePage,
+              color: editDraft.color,
+              memo: editDraft.memo.trim(),
+              referenceUrl: editDraft.referenceUrl.trim() || undefined,
+            }
+          : item
+      )
+    );
+    setEditingHighlightId(null);
   };
 
   const handleJumpToHighlightPage = (pageNumber: number) => {
@@ -586,9 +643,17 @@ export default function HomePage() {
         onSignOut={() => void handleSignOut()}
       />
 
-      <main className="mx-auto grid max-w-6xl grid-cols-1 gap-3 px-2 py-2 sm:px-3 lg:grid-cols-12">
+      <main
+        className={`mx-auto grid grid-cols-1 gap-3 px-2 py-2 sm:px-3 lg:grid-cols-12 ${
+          viewMode === 'spread' ? 'max-w-[1600px]' : 'max-w-6xl'
+        }`}
+      >
         {/* 左〜中央：PDFビューア＆モード切替エリア */}
-        <section className="flex min-w-0 flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:p-3 lg:col-span-7">
+        <section
+          className={`flex min-w-0 flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm sm:p-3 ${
+            viewMode === 'spread' ? 'lg:col-span-12' : 'lg:col-span-7'
+          }`}
+        >
           {activeTab === 'reader' ? (
             <>
               <PdfViewer
@@ -754,8 +819,12 @@ export default function HomePage() {
           )}
         </section>
 
-        {/* 右：保存済みマーカー・メモ一覧 */}
-        <aside className="flex min-w-0 flex-col gap-4 lg:col-span-5">
+        {/* 右／下部：保存済みマーカー・メモ一覧 */}
+        <aside
+          className={`flex min-w-0 flex-col gap-4 ${
+            viewMode === 'spread' ? 'lg:col-span-12' : 'lg:col-span-5'
+          }`}
+        >
           {/* 保存済みマーカー一覧（クリック/タップで詳細/メモ確認） */}
           <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
             <h3 className="text-xs font-bold text-slate-700">
@@ -770,6 +839,7 @@ export default function HomePage() {
               ) : (
                 highlights.map((item) => {
                   const isOpen = activeHighlight?.id === item.id;
+                  const isEditingThis = editingHighlightId === item.id;
                   const badgeStyle =
                     item.color === 'yellow'
                       ? 'bg-amber-100 text-amber-900'
@@ -780,27 +850,149 @@ export default function HomePage() {
                   return (
                     <div
                       key={item.id}
-                      onClick={() => setActiveHighlightId(isOpen ? null : item.id)}
+                      onClick={() => {
+                        if (!isEditingThis) {
+                          setActiveHighlightId(isOpen ? null : item.id);
+                        }
+                      }}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        if (!isEditingThis && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
                           setActiveHighlightId(isOpen ? null : item.id);
                         }
                       }}
                       className="cursor-pointer rounded-xl border border-slate-200 p-3 text-xs transition hover:border-slate-300"
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      {/* 見出し行：テキスト + ジャンプボタン + 編集ボタン */}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className={`min-w-0 break-words rounded px-2 py-1 font-medium ${badgeStyle}`}>
                           {item.selectedText}
                         </span>
-                        <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                          {item.pageNumber}p
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleJumpToHighlightPage(item.pageNumber);
+                            }}
+                            className="inline-flex min-h-8 items-center gap-0.5 rounded-lg bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 sm:min-h-0"
+                            title={`${item.pageNumber}ページへジャンプ`}
+                          >
+                            {item.pageNumber}p
+                            <ArrowUpRight className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isEditingThis) {
+                                setEditingHighlightId(null);
+                              } else {
+                                handleStartEditHighlight(item);
+                              }
+                            }}
+                            className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 sm:min-h-0"
+                            title="マーカー・メモを編集"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            編集
+                          </button>
+                        </div>
                       </div>
 
-                      {isOpen && (
+                      {isEditingThis ? (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={editDraft.selectedText}
+                              onChange={(e) =>
+                                setEditDraft((prev) => ({ ...prev, selectedText: e.target.value }))
+                              }
+                              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1 text-base sm:text-xs"
+                              placeholder="対象テキスト"
+                            />
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={1}
+                                max={Math.max(1, totalPages)}
+                                value={editDraft.pageNumber}
+                                onChange={(e) =>
+                                  setEditDraft((prev) => ({
+                                    ...prev,
+                                    pageNumber: Number.parseInt(e.target.value, 10) || 1,
+                                  }))
+                                }
+                                className="w-16 rounded-lg border border-slate-300 px-2 py-1 text-right text-base sm:text-xs"
+                              />
+                              <span className="text-[11px] text-slate-500">p</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {(['yellow', 'green', 'pink'] as MarkerColor[]).map((color) => (
+                              <button
+                                key={color}
+                                type="button"
+                                onClick={() => setEditDraft((prev) => ({ ...prev, color }))}
+                                className={`h-7 w-7 rounded-full border-2 transition sm:h-6 sm:w-6 ${
+                                  color === 'yellow'
+                                    ? 'bg-amber-200'
+                                    : color === 'green'
+                                      ? 'bg-emerald-200'
+                                      : 'bg-rose-200'
+                                } ${editDraft.color === color ? 'scale-110 border-slate-900' : 'border-transparent'}`}
+                                aria-label={`${color}マーカー`}
+                              />
+                            ))}
+                          </div>
+
+                          <textarea
+                            rows={2}
+                            value={editDraft.memo}
+                            onChange={(e) =>
+                              setEditDraft((prev) => ({ ...prev, memo: e.target.value }))
+                            }
+                            placeholder="メモ（意味・要点）..."
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1 text-base sm:text-xs"
+                          />
+
+                          <input
+                            type="url"
+                            value={editDraft.referenceUrl}
+                            onChange={(e) =>
+                              setEditDraft((prev) => ({ ...prev, referenceUrl: e.target.value }))
+                            }
+                            placeholder="参考URL (https://...)"
+                            className="w-full rounded-lg border border-slate-300 px-2.5 py-1 text-base sm:text-xs"
+                          />
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingHighlightId(null)}
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 sm:min-h-0"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                              キャンセル
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEditHighlight(item.id)}
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-slate-900 px-3 py-1 text-xs font-semibold text-white hover:bg-slate-800 sm:min-h-0"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                              保存
+                            </button>
+                          </div>
+                        </div>
+                      ) : isOpen && (
                         <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5 text-slate-700">
                           {item.memo ? (
                             <p className="whitespace-pre-wrap break-words leading-relaxed">
