@@ -18,6 +18,8 @@ import {
   ChevronRight,
   Columns2,
   FileText,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { MarkerColor, StudyHighlight } from '@/types/study';
 
@@ -423,9 +425,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [zoom, setZoom] = useState<number>(1);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isLoadingDoc, setIsLoadingDoc] = useState<boolean>(false);
   const [renderingPages, setRenderingPages] = useState<Record<number, boolean>>({});
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   const onDocumentLoadRef = useRef(onDocumentLoad);
   useEffect(() => {
@@ -461,6 +465,24 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     });
   }, []);
 
+  // 全画面表示中のESCキー解除と背面スクロールロック
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFullscreen]);
+
   // コンテナ幅の変化を監視してレスポンシブにフィットさせる
   useEffect(() => {
     const el = containerRef.current;
@@ -475,7 +497,7 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     const observer = new ResizeObserver(updateWidth);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [pdfData]);
+  }, [pdfData, isFullscreen]);
 
   const activePdfDoc = pdfData ? pdfDoc : null;
   const activeError = pdfData ? errorMessage : '';
@@ -669,6 +691,51 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   const canGoNext =
     Boolean(onNextPage) && displayedPages[displayedPages.length - 1] < effectiveTotalPages;
 
+  const handleContainerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    swipeStartRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      time: Date.now(),
+    };
+  };
+
+  const handleContainerTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+
+    // テキスト選択中や拡大パン中はスワイプページ送りを発動させない
+    const selectedText = window.getSelection()?.toString().trim();
+    if (selectedText) return;
+
+    const container = containerRef.current;
+    if (
+      container &&
+      zoom > 1.05 &&
+      container.scrollWidth > container.clientWidth + 6
+    ) {
+      return;
+    }
+
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    const dt = Date.now() - start.time;
+
+    if (dt < 600 && Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx < 0 && canGoNext) {
+        onNextPage?.();
+      } else if (dx > 0 && canGoPrev) {
+        onPrevPage?.();
+      }
+    }
+  };
+
   if (!pdfData) {
     return (
       <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center">
@@ -700,9 +767,19 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
   }
 
   return (
-    <div className="flex w-full min-w-0 flex-col gap-2">
+    <div
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-30 flex flex-col gap-2 bg-slate-100 p-1.5 sm:p-3'
+          : 'flex w-full min-w-0 flex-col gap-2'
+      }
+    >
       {/* PDF描画エリア＋左右の細長い「前へ」「次へ」ボタン */}
-      <div className="flex w-full min-w-0 items-stretch gap-1 sm:gap-1.5">
+      <div
+        className={`flex w-full min-w-0 items-stretch gap-1 sm:gap-1.5 ${
+          isFullscreen ? 'min-h-0 flex-1' : ''
+        }`}
+      >
         <button
           type="button"
           onClick={onPrevPage}
@@ -717,7 +794,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
 
         <div
           ref={containerRef}
-          className="relative min-h-[260px] min-w-0 flex-1 overflow-x-auto rounded-xl border border-slate-200 bg-slate-100 p-1 sm:p-1.5"
+          onTouchStart={handleContainerTouchStart}
+          onTouchEnd={handleContainerTouchEnd}
+          className={`relative min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-slate-100 p-1 sm:p-1.5 ${
+            isFullscreen ? 'h-full' : 'min-h-[260px]'
+          }`}
         >
           {(isLoadingDoc || isRenderingAnyPage) && (
             <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-white shadow">
@@ -768,10 +849,20 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         </button>
       </div>
 
-      {/* PDF表示下部の表示切替・拡大縮小コントロール */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">
+      {/* PDF表示下部の表示切替・拡大縮小・全画面コントロール */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-slate-600 ${
+          isFullscreen ? 'border border-slate-200 bg-white shadow-sm' : 'bg-slate-50'
+        }`}
+      >
         <span className="min-w-0 flex-1 truncate font-medium text-slate-700" title={pdfName}>
-          {pdfName}
+          {isFullscreen
+            ? `${
+                displayedPages.length === 2
+                  ? `${displayedPages[0]}–${displayedPages[1]}`
+                  : displayedPages[0]
+              } / ${effectiveTotalPages} ページ`
+            : pdfName}
         </span>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -853,6 +944,31 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
               </button>
             )}
           </div>
+
+          {/* 全画面切替 */}
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((prev) => !prev)}
+            className={`inline-flex min-h-8 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition sm:min-h-0 ${
+              isFullscreen
+                ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+            aria-label={isFullscreen ? '全画面を閉じる' : '全画面表示'}
+            title={isFullscreen ? '全画面を閉じる (Esc)' : '全画面表示'}
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" />
+                閉じる
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5" />
+                全画面
+              </>
+            )}
+          </button>
         </div>
       </div>
     </div>
